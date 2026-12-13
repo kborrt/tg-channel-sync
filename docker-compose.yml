@@ -1,6 +1,6 @@
 services:
   tg-channel-sync:
-    build: .
+    image: ghcr.io/kborrt/tg-channel-sync:latest
     container_name: tg-channel-sync
     restart: always
     ports:
