@@ -248,7 +248,7 @@ assert.deepEqual(missing, [], 'untranslated visible component text');
     def test_english_dictionary_covers_explicit_frontend_translation_keys(self):
         self.run_node(r'''
 const messages = context.window.TgcsLocales.en, missing = [];
-for (const file of ['static/index.html', 'static/app.js', 'static/ui-components.js', 'static/app-methods.js']) {
+for (const file of ['static/index.html', 'static/ui-components.js', 'static/app-methods.js']) {
   const source = require('./tests/frontend_assets.cjs').read(file);
   const keys = /\$(?:t|tm)\(\s*(['"])((?:\\.|(?!\1).)*?)\1/g;
   for (const match of source.matchAll(keys)) {

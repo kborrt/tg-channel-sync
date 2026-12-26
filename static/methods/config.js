@@ -51,8 +51,10 @@
       }
     },
     async saveSetup(shouldRestart) {
-      if (!this.configForm.telegram.bot_token) {
-        this.showToast("BOT_TOKEN 为必填项");
+      const hasBotToken = Boolean(this.configForm.telegram.bot_token);
+      const hasAccountCredentials = Boolean(Number(this.configForm.telegram.api_id) && this.configForm.telegram.api_hash);
+      if (!hasBotToken && !hasAccountCredentials) {
+        this.showToast("请填写机器人 Token，或填写账号 API ID 和 API Hash");
         return;
       }
       await this.saveConfig(!shouldRestart);

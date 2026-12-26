@@ -111,7 +111,7 @@ for (const section of ['history', 'automatic', 'filters', 'logs']) {
       panels.set('sys-log-panel', logPanel);
       for (const method of [
         'loadConfig', 'loadSetupStatus', 'fetchAppInfo', 'loadMappings', 'loadFilters',
-        'loadSettings', 'loadUserAuthStatus', 'loadSystemLogs', 'loadMessageLogs',
+        'loadSettings', 'loadUserAuthStatus', 'loadSystemLogs', 'loadMessageLogs', 'loadDownloads',
         'loadLastSyncParams', 'loadSyncPresets',
       ]) value[method] = async () => {};
       await value.bootstrap();
@@ -263,7 +263,7 @@ assert.equal(windowScrolls.length, 0);
   panels.set('sys-log-panel', initialPanel);
   for (const method of [
     'loadConfig', 'fetchAppInfo', 'loadMappings', 'loadFilters', 'loadSettings',
-    'loadUserAuthStatus', 'loadMessageLogs', 'loadLastSyncParams',
+    'loadUserAuthStatus', 'loadMessageLogs', 'loadLastSyncParams', 'loadDownloads',
   ]) value[method] = async () => {};
   value.loadSetupStatus = async () => {value.setupStatus = {needs_setup: true};};
   let initiallyOpened = false;

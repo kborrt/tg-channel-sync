@@ -13,6 +13,7 @@ venv/
 .venv/
 data/
 temp/
+download/
 dist-portable/
 dist-release/
 build/

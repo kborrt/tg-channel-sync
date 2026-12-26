@@ -1,9 +1,9 @@
 // 应用装配入口：注册页面组件、共享状态和生命周期，不放页面业务实现。
 const { createApp } = Vue;
-const { SetupWizard, StatusOverview, ChannelMapping, SyncPanel, LogViewer, SettingsPanel, GlobalFilters } = window.TgcsComponents;
+const { SetupWizard, StatusOverview, ChannelMapping, SyncPanel, LogViewer, SettingsPanel, GlobalFilters, DownloadsPanel } = window.TgcsComponents;
 const { ToastBanner, LanguageMenu } = window.TgcsUi;
 const app = createApp({
-  components:{ SetupWizard, StatusOverview, ChannelMapping, SyncPanel, LogViewer, SettingsPanel, GlobalFilters, ToastBanner, LanguageMenu },
+  components:{ SetupWizard, StatusOverview, ChannelMapping, SyncPanel, LogViewer, SettingsPanel, GlobalFilters, DownloadsPanel, ToastBanner, LanguageMenu },
   // 表单草稿、服务快照和 UI 状态在此初始化；业务方法由功能模块提供。
   data() {
     return {
@@ -15,7 +15,7 @@ const app = createApp({
       lastSyncParams: null,
       syncPresets: [],
       currentView: "home",
-      workspaceSection: ["history", "automatic", "filters", "logs"].includes(window.location?.hash?.slice(1)) ? window.location.hash.slice(1) : "history",
+      workspaceSection: ["history", "automatic", "filters", "downloads", "logs"].includes(window.location?.hash?.slice(1)) ? window.location.hash.slice(1) : "history",
       workspaceLogsOpened: false,
       appInfo: {
         bot: {},
@@ -27,6 +27,43 @@ const app = createApp({
       },
       filterRules: [],
       filterSaving: false,
+      downloads: {
+        authorized: false,
+        subscriptions: [],
+        stats: { downloading: 0, pending: 0, done: 0, failed: 0, total_bytes: 0, free_bytes: 0 },
+        active: [],
+        settings: { concurrency: 2, retries: 3, min_free_gb: 50, poll_seconds: 30 },
+        warning: ""
+      },
+      downloadForm: {
+        source: "",
+        folder: "",
+        mode: "both",
+        history: "recent",
+        start_id: "",
+        end_id: "",
+        media_types: ["video", "document"],
+        include_extensions: "",
+        exclude_extensions: "",
+        min_bytes: "",
+        max_bytes: "",
+        save_caption: true
+      },
+      downloadsSettings: { concurrency: 2, retries: 3, min_free_gb: 50, poll_seconds: 30 },
+      downloadServerSettings: { concurrency: 2, retries: 3, min_free_gb: 50, poll_seconds: 30 },
+      downloadsSettingsDirty: false,
+      addingDownload: false,
+      editingDownload: null,
+      downloadSaving: false,
+      downloadAction: "",
+      downloadsView: "queue",
+      downloadItems: [],
+      downloadTotal: 0,
+      downloadLoading: false,
+      downloadPage: 1,
+      downloadsTimer: null,
+      downloadsRequest: 0,
+      downloadsTasksRequest: 0,
       newFilter: {
         rule_type: "replace",
         pattern: "",
@@ -160,12 +197,14 @@ const app = createApp({
     }
     this.setupSSE();
     this.loadVersionInfo();
+    if (this.workspaceSection === "downloads") this.startDownloadsPolling();
   },
   beforeUnmount(){
     if(this.sendCodeTimer) clearInterval(this.sendCodeTimer);
     if(this.restartPolling) clearInterval(this.restartPolling);
     if(this.noticeTimer) clearTimeout(this.noticeTimer);
     if(this.connectionTimer) clearInterval(this.connectionTimer);
+    this.stopDownloadsPolling();
     if(this.sseConnection) this.sseConnection.close();
   },
   methods: window.TgcsAppMethods

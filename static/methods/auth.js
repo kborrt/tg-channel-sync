@@ -22,6 +22,7 @@
       this.authSubmitting = true;
       try {
         const res = api.ensureSuccess(await api.postJson("/api/user_auth/send_code", { phone_number: normalizedPhone }), "发送验证码失败");
+        if (res.status !== "authorized") this.resetDownloadsForAccountSwitch();
         this.showToast(res.message || "已发送请求");
         if (res.send_code_cooldown) {
           this.sendCodeCooldown = Math.max(this.sendCodeCooldown, Number(res.send_code_cooldown) || 0);
@@ -84,6 +85,7 @@
       try {
         const res = api.ensureSuccess(await api.postJson("/api/user_auth/switch_account", {}), "切换账号失败");
         this.showToast(res.message || "已切换账号");
+        this.resetDownloadsForAccountSwitch();
         await this.loadUserAuthStatus();
         await this.fetchAppInfo();
       } catch (error) {

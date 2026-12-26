@@ -16,7 +16,7 @@
     <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
     <script src="/static/locales/en.js?v=6"></script>
     <script src="/static/i18n.js?v=1"></script>
-    <link rel="stylesheet" href="/static/app.css?v=17">
+    <link rel="stylesheet" href="/static/app.css?v=18">
 </head>
 <body class="text-gray-800 font-sans">
 <div id="app" class="app-shell">
@@ -84,6 +84,7 @@
                 <button type="button" class="workspace-link" :aria-current="workspaceSection === 'history' ? 'true' : undefined" aria-controls="workspace-history" @click="selectWorkspace('history')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2-5.3M4 4v6h6M12 7v5l3 2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{ $t('历史同步') }}</span></button>
                 <button type="button" class="workspace-link" :aria-current="workspaceSection === 'automatic' ? 'true' : undefined" aria-controls="workspace-automatic" @click="selectWorkspace('automatic')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 7h14m-4-4 4 4-4 4M19 17H5m4-4-4 4 4 4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{ $t('自动同步') }}</span><small>{{ (mappings.mappings || []).length }}</small></button>
                 <button type="button" class="workspace-link" :aria-current="workspaceSection === 'filters' ? 'true' : undefined" aria-controls="workspace-filters" @click="selectWorkspace('filters')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 5h16l-6 7v6l-4 2v-8L4 5Z" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{ $t('内容过滤') }}</span><small>{{ filterRules.length }}</small></button>
+                <button type="button" class="workspace-link" :aria-current="workspaceSection === 'downloads' ? 'true' : undefined" aria-controls="workspace-downloads" @click="selectWorkspace('downloads')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{ $t('本地下载') }}</span><small>{{ (downloads.subscriptions || []).length }}</small></button>
                 <button type="button" class="workspace-link" :aria-current="workspaceSection === 'logs' ? 'true' : undefined" aria-controls="workspace-logs" @click="selectWorkspace('logs')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 3h10a2 2 0 0 1 2 2v16H5V5a2 2 0 0 1 2-2ZM9 8h6M9 12h6M9 16h4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{ $t('运行日志') }}</span></button>
                 <button v-if="syncStatus.is_syncing" type="button" class="workspace-task" @click="selectWorkspace('history')">{{ $t('任务运行中') }}<small>{{ syncStatus.current }} / {{ syncStatus.total }}</small></button>
             </nav>
@@ -96,6 +97,9 @@
                 </section>
                 <section id="workspace-filters" class="workspace-pane" v-show="isSinglePage || workspaceSection === 'filters'" :aria-label="$t('内容过滤')">
                     <global-filters :update-rule="updateFilter" :move-rule="moveFilter" :settings="settings" :rules="filterRules" :new-rule="newFilter" :saving="filterSaving" @save-settings="saveGlobalSettings" @add-rule="addFilter" @del-rule="deleteFilter"></global-filters>
+                </section>
+                <section id="workspace-downloads" class="workspace-pane" v-show="isSinglePage || workspaceSection === 'downloads'" :aria-label="$t('本地下载')">
+                    <downloads-panel :downloads="downloads" :form="downloadForm" :editing="editingDownload" :adding="addingDownload" :saving="downloadSaving" :view="downloadsView" :items="downloadItems" :total="downloadTotal" :loading="downloadLoading" :settings="downloadsSettings" @add="toggleDownloadAdd" @save="saveDownload" @cancel="cancelDownloadEdit" @edit="editDownload" @pause="pauseDownload" @resume="resumeDownload" @delete="deleteDownload" @retry="retryDownload" @redownload="redownloadDownload" @select-view="selectDownloadView" @save-settings="saveDownloadSettings" @settings-dirty="downloadsSettingsDirty = true"></downloads-panel>
                 </section>
                 <section id="workspace-logs" class="workspace-pane" v-show="isSinglePage || workspaceSection === 'logs'" :aria-label="$t('运行日志')">
                     <log-viewer :sys-logs="sysLogs" :msg-logs="msgLogs" @clear-sys-logs="clearSystemLogs" @clear-msg-logs="clearMessageLogs" @export-sys-logs="exportSystemLogs" @export-msg-logs="exportMessageLogs"></log-viewer>
@@ -122,12 +126,14 @@
 <script src="/static/methods/mappings-filters.js?v=3"></script>
 <script src="/static/methods/sync.js?v=2"></script>
 <script src="/static/methods/auth.js?v=1"></script>
+<script src="/static/methods/downloads.js?v=1"></script>
 <script src="/static/app-methods.js?v=15"></script>
 <script src="/static/components/overview.js?v=3"></script>
 <script src="/static/components/mappings.js?v=3"></script>
 <script src="/static/components/history.js?v=3"></script>
 <script src="/static/components/logs.js?v=1"></script>
 <script src="/static/components/filters.js?v=3"></script>
+<script src="/static/components/downloads.js?v=1"></script>
 <script src="/static/components/settings.js?v=3"></script>
 <script src="/static/app.js?v=16"></script>
 </body>

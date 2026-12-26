@@ -21,6 +21,7 @@ Configure Telegram access, mappings and filters, and monitor tasks and logs in y
 | 自动同步 | 频道、群组、收藏夹、个人和机器人私聊之间转发新消息，支持多对多映射和[私聊双向同步](docs/usage.md#收藏夹与私聊) |
 | API 复制 | 通过辅助账号复制指定范围内的历史消息 |
 | 下载重传 | 下载媒体后重新上传，支持大文件和媒体组 |
+| 本地下载 | 将频道媒体直接保存到 NAS，支持历史补档和实时跟踪 |
 | JSON 导入 | 从 Telegram Desktop 单聊天导出的 `result.json` 和本地媒体恢复消息 |
 
 支持类型与正则过滤、尽量恢复回复关系、消息链接改写、历史任务续传及多 Bot 上传池。具体支持范围见[功能矩阵](docs/usage.md#功能矩阵)。
@@ -55,6 +56,7 @@ git clone https://github.com/RRHTY/tg-channel-sync.git
 cd tg-channel-sync
 touch config.json
 mkdir -p data temp
+mkdir -p download
 docker compose up -d --build
 ```
 
@@ -62,7 +64,7 @@ Windows 命令与持久化配置见[Docker 部署](docs/usage.md#docker-部署)�
 
 ### 首次配置
 
-打开 `http://127.0.0.1:8011`，按向导填写 Bot Token。API 复制和下载重传还需 API ID、API Hash，并完成辅助账号登录。
+打开 `http://127.0.0.1:8011`，按向导填写 Bot Token，或填写 API ID 和 API Hash 以使用本地下载。API 复制、下载重传和本地下载需要登录 Telegram 个人账号。
 
 > [!WARNING]
 > Web 控制台没有内置鉴权。默认仅允许本机访问；远程使用需通过 VPN 或带鉴权的反向代理，勿直接暴露到公网。

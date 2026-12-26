@@ -192,6 +192,49 @@ async def _ensure_supporting_tables(conn: aiosqlite.Connection) -> None:
     )
 
 
+async def _ensure_download_tables(conn: aiosqlite.Connection) -> None:
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS download_subscriptions (
+            id INTEGER PRIMARY KEY, owner_user_id INTEGER NOT NULL CHECK(owner_user_id > 0),
+            chat_id INTEGER NOT NULL, title TEXT NOT NULL, username TEXT NOT NULL,
+            options TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, deleted INTEGER NOT NULL DEFAULT 0,
+            history_cursor INTEGER NOT NULL, history_done INTEGER NOT NULL,
+            live_cursor INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '',
+            UNIQUE(owner_user_id, chat_id)
+        )
+    """)
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS download_tasks (
+            id INTEGER PRIMARY KEY, subscription_id INTEGER NOT NULL REFERENCES download_subscriptions(id),
+            owner_user_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+            media_index INTEGER NOT NULL DEFAULT 0, media_type TEXT NOT NULL, file_unique_id TEXT NOT NULL,
+            file_name TEXT NOT NULL, file_path TEXT NOT NULL, caption_text TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL, downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+            publish_hash TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending','downloading','done','failed')),
+            attempts INTEGER NOT NULL DEFAULT 0, retry_at REAL NOT NULL DEFAULT 0,
+            error TEXT NOT NULL DEFAULT '', updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(owner_user_id, chat_id, message_id, media_index)
+        )
+    """)
+    await conn.execute("CREATE INDEX IF NOT EXISTS download_queue ON download_tasks "
+                       "(owner_user_id, status, priority DESC, id)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS download_by_subscription ON download_tasks "
+                       "(subscription_id, status, id DESC)")
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS download_settings (
+            id INTEGER PRIMARY KEY CHECK(id = 1), concurrency INTEGER NOT NULL DEFAULT 2,
+            retries INTEGER NOT NULL DEFAULT 3, min_free_gb REAL NOT NULL DEFAULT 50,
+            poll_seconds INTEGER NOT NULL DEFAULT 30
+        )
+    """)
+    await conn.execute("INSERT OR IGNORE INTO download_settings (id) VALUES (1)")
+    sub_columns = {row[1] for row in await (await conn.execute("PRAGMA table_info(download_subscriptions)")).fetchall()}
+    for legacy_column in ("live_upper", "live_offset", "revision"):
+        if legacy_column in sub_columns:
+            await conn.execute(f"ALTER TABLE download_subscriptions DROP COLUMN {legacy_column}")
+
+
 async def _seed_default_settings(conn: aiosqlite.Connection) -> None:
     default_settings = {
         "sync_text": "1",
@@ -251,6 +294,7 @@ async def init_db():
         await _migrate_channel_mappings(conn)
         await _migrate_message_mappings(conn)
         await _ensure_supporting_tables(conn)
+        await _ensure_download_tables(conn)
         await _seed_default_settings(conn)
         unknown_owner = await _freeze_legacy_saved_owner(conn)
         if unknown_owner:

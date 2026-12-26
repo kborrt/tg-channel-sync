@@ -50,6 +50,20 @@ class AppConfigTests(unittest.TestCase):
         self.assertEqual(updated["telegram"]["bot_token"], "next")
         self.assertEqual(cached["telegram"]["bot_token"], "next")
 
+    def test_setup_accepts_personal_account_credentials_without_bot_token(self):
+        status = app_config.get_setup_status({
+            **app_config.DEFAULT_CONFIG,
+            "telegram": {
+                **app_config.DEFAULT_CONFIG["telegram"],
+                "api_id": 12345,
+                "api_hash": "api-hash",
+            },
+        })
+
+        self.assertFalse(status["needs_setup"])
+        self.assertFalse(status["has_bot_token"])
+        self.assertTrue(status["has_api_credentials"])
+
     def test_load_config_creates_file_and_returns_saved_config(self):
         loaded = app_config.load_config()
         saved = json.loads(self.config_path.read_text(encoding="utf-8"))

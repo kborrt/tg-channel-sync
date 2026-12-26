@@ -45,6 +45,8 @@ class ServerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         }
         for name, value in overrides.items():
             self.patches.enter_context(patch.object(runtime, name, value))
+        self.patches.enter_context(patch.object(runtime.download_scheduler, "start", AsyncMock()))
+        self.patches.enter_context(patch.object(runtime.download_scheduler, "stop", AsyncMock()))
         self.patches.enter_context(patch.object(api_system, "db", self.database))
         self.patches.enter_context(patch.object(runtime.signal, "signal", Mock()))
         self.patches.enter_context(patch.dict(runtime.sync_state, {"stop_requested": False}))

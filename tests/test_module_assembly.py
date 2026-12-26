@@ -87,7 +87,7 @@ function checkComponent(component, name) {
 }
 checkComponent(root, 'root');
 // 页面模板与生命周期实际使用的方法，必须在装配完成时可调用。
-for (const name of ['bootstrap', 'navigateTo', 'setupSSE', 'saveSettingsPage', 'startSync', 'addMapping', 'addFilter', 'sendUserCode']) {
+for (const name of ['bootstrap', 'navigateTo', 'setupSSE', 'saveSettingsPage', 'startSync', 'addMapping', 'addFilter', 'sendUserCode', 'loadDownloads']) {
   assert.equal(typeof root.methods[name], 'function', name);
 }
 '''

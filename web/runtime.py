@@ -20,6 +20,7 @@ from server_runtime import should_auto_open_browser
 from services.logging_config import configure_terminal_logging
 from services.sync_services import is_temporary_network_error
 from sync_worker.runtime import sync_state
+from sync_worker.downloads import scheduler as download_scheduler
 
 
 STATUS_NOT_CONFIGURED = "未配置"
@@ -117,6 +118,7 @@ async def _force_cleanup():
     global polling_task, public_channel_polling_task, startup_task
     SHUTDOWN_EVENT.set()
     sync_state["stop_requested"] = True
+    await download_scheduler.stop()
 
     if startup_task:
         try:
@@ -293,6 +295,7 @@ async def lifespan(app: FastAPI):
 
     ensure_runtime_dirs()
     await db.init_db()
+    await download_scheduler.start()
     if temp_dir().exists():
         shutil.rmtree(temp_dir(), ignore_errors=True)
     temp_dir().mkdir(parents=True, exist_ok=True)

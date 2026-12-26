@@ -2,6 +2,7 @@
 from fastapi import Request
 from fastapi import APIRouter
 from web import runtime
+from sync_worker.downloads import scheduler
 
 router = APIRouter()
 
@@ -22,15 +23,18 @@ async def send_user_auth_code(request: Request):
     try:
         loaded_bot_engine = await runtime._ensure_bot_engine_loaded()
         payload = await request.json()
+        await scheduler.stop()
         result = await loaded_bot_engine.begin_user_auth(payload.get("phone_number", ""))
         if result["status"] == "authorized":
             user = result["user"]
             runtime.refresh_app_info(user_info={"name": user["name"], "status": runtime.STATUS_LOGGED_IN})
             runtime._ensure_public_channel_polling(loaded_bot_engine)
+            await scheduler.restart_after_login()
         else:
             runtime.refresh_app_info(user_info={"name": "", "status": "等待验证码"})
         return result
     except Exception as exc:
+        await scheduler.start()
         return {"status": "error", "message": str(exc)}
 
 
@@ -44,6 +48,7 @@ async def sign_in_user_auth(request: Request):
             user = result["user"]
             runtime.refresh_app_info(user_info={"name": user["name"], "status": runtime.STATUS_LOGGED_IN})
             runtime._ensure_public_channel_polling(loaded_bot_engine)
+            await scheduler.restart_after_login()
         elif result["status"] == "password_required":
             runtime.refresh_app_info(user_info={"name": "", "status": "等待两步验证"})
         return result
@@ -60,6 +65,7 @@ async def check_user_auth_password(request: Request):
         user = result["user"]
         runtime.refresh_app_info(user_info={"name": user["name"], "status": runtime.STATUS_LOGGED_IN})
         runtime._ensure_public_channel_polling(loaded_bot_engine)
+        await scheduler.restart_after_login()
         return result
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
@@ -70,6 +76,7 @@ async def cancel_user_auth():
     try:
         loaded_bot_engine = await runtime._ensure_bot_engine_loaded()
         result = await loaded_bot_engine.cancel_user_auth()
+        await scheduler.restart_after_login()
         runtime.refresh_app_info(
             user_info={
                 "name": "",
@@ -85,6 +92,7 @@ async def cancel_user_auth():
 async def switch_user_account():
     try:
         loaded_bot_engine = await runtime._ensure_bot_engine_loaded()
+        await scheduler.stop()
         result = await loaded_bot_engine.switch_user_account()
         runtime.refresh_app_info(
             user_info={

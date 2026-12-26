@@ -1592,6 +1592,27 @@ textarea.input-box {
 .rule-item .rule-copy { min-width: 0; }
 :root .rule-actions button { width: auto; min-height: 30px; padding: 4px 6px; border-radius: 6px; font-size: 12px; white-space: nowrap; }
 :root .filters-workspace .rule-disabled { border-style: dashed; background: #f8fafc; }
+.download-stats-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.download-stats-grid .status-card { margin: 0; min-height: 82px; }
+.download-active-list { margin-bottom: 12px; }
+.download-progress-heading { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.download-progress-meta, .download-subscription-meta { margin-top: 6px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.download-subscription-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.download-subscription-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; min-width: 0; }
+.download-subscription-heading small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.download-type-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.download-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.download-table th, .download-table td { border-bottom: 1px solid var(--line); padding: 9px 8px; text-align: left; vertical-align: top; }
+.download-table th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.download-table-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.download-actions-column { width: 145px; }
+.download-table .btn-secondary { width: auto; min-height: 30px; padding: 4px 8px; font-size: 12px; }
+.download-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 10px; font-size: 13px; }
+.download-pagination .btn-secondary { width: auto; min-height: 32px; padding: 5px 12px; }
+.download-error { margin-top: 6px; color: #b42318; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.download-error-row td { border-bottom-width: 0; padding-top: 0; }
+@media (max-width: 900px) { .download-stats-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .download-type-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .download-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .download-table-tabs { grid-template-columns: 1fr; } }
 .preset-panel { margin-bottom: 12px; }
 .preset-row { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
 .preset-row .field-group { flex: 1 1 180px; min-width: 0; }

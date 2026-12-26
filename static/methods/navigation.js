@@ -20,6 +20,7 @@
         this.loadUserAuthStatus(),
         this.loadSystemLogs(),
         this.loadMessageLogs(),
+        this.loadDownloads(),
       ]);
       this.syncForm.delay = this.configForm.sync.default_delay || 5;
       this.syncForm.force_send = this.configForm.sync.force_send ? "1" : "0";
@@ -51,7 +52,7 @@
       });
     },
     selectWorkspace(section) {
-      if (!["history", "automatic", "filters", "logs"].includes(section)) return;
+      if (!["history", "automatic", "filters", "downloads", "logs"].includes(section)) return;
       this.workspaceSection = section;
       this.currentView = "home";
       history.replaceState(null, "", location.pathname + location.search + "#" + section);
@@ -66,6 +67,8 @@
           this.workspaceLogsOpened = true;
           this.scrollLogsToBottom();
         }
+        if (section === "downloads") this.startDownloadsPolling();
+        else this.stopDownloadsPolling();
       });
     },
     showToast(msg, type = "info") {

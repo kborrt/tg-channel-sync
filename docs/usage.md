@@ -10,9 +10,9 @@
 
 | 配置 | 要求 |
 | --- | --- |
-| Bot Token | 必填，用于实时同步与基础发送 |
+| Bot Token | 转发、自动同步和机器人上传时必填；仅使用本地下载时可留空 |
 | Bot API Base URL | 可选，使用自建 Bot API 时填写 |
-| API ID / API Hash | API 复制和下载重传需配置，并完成辅助账号登录 |
+| API ID / API Hash | API 复制、下载重传和本地下载需配置，并完成辅助账号登录 |
 
 原生发行包自带运行环境。Windows 包解压后双击 `.exe`；Linux 包需执行 `chmod +x`。Linux 原生包要求 x86_64、glibc ≥ 2.35，不支持 Alpine/musl。
 
@@ -23,6 +23,7 @@
 | `config.json` | 运行配置 |
 | `data/` | 数据库、日志与 session |
 | `temp/` | 下载重传与临时媒体 |
+| `download/` | 本地下载的永久媒体和说明文件 |
 
 目录需有写权限，迁移或备份时应保留配置和数据。
 
@@ -37,6 +38,7 @@ git clone https://github.com/RRHTY/tg-channel-sync.git
 cd tg-channel-sync
 touch config.json
 mkdir -p data temp
+mkdir -p download
 docker compose up -d --build
 ```
 
@@ -47,12 +49,26 @@ git clone https://github.com/RRHTY/tg-channel-sync.git
 cd tg-channel-sync
 New-Item -ItemType File config.json
 New-Item -ItemType Directory -Force data, temp
+New-Item -ItemType Directory -Force download
 docker compose up -d --build
 ```
 
 已有 `config.json` 时跳过创建步骤，保留原有配置。
 
-[docker-compose.yml](../docker-compose.yml) 挂载 `config.json`、`data/` 和 `temp/`，默认端口为 `127.0.0.1:8011:8011`。容器内通过 `TG_SYNC_HOST=0.0.0.0` 监听；`TG_SYNC_HOST`、`TG_SYNC_PORT` 仅覆盖启动监听地址，不写入业务配置。
+[docker-compose.yml](../docker-compose.yml) 挂载 `config.json`、`data/`、`temp/` 和 `download/`，默认端口为 `127.0.0.1:8011:8011`。容器内通过 `TG_SYNC_HOST=0.0.0.0` 监听；`TG_SYNC_HOST`、`TG_SYNC_PORT` 仅覆盖启动监听地址，不写入业务配置。
+
+### 本地下载
+
+「本地下载」将频道媒体直接保存到 `download/`，不再上传到其他 Telegram 频道。Docker 部署必须挂载独立的持久化目录：
+
+```yaml
+volumes:
+  - ./download:/app/download
+```
+
+飞牛 NAS 可将宿主机路径换成共享文件夹，例如 `/vol1/TG下载:/app/download`。使用源码更新时，在 NAS 部署目录执行 `docker compose up -d --build`，会按当前代码构建镜像并保留 `download/` 中已有文件。
+
+在 Web 控制台的「本地下载」页添加频道，选择历史下载、实时下载或历史＋实时，设置媒体类型、扩展名和文件大小范围。文件默认保存为 `download/<频道目录>/<年-月>/<消息ID>_<文件名>`；有说明时生成同名 `.txt`。下载进度、断点和去重记录保存在 SQLite，重启后自动恢复；手动移动或删除已下载文件不会触发重复下载。
 
 控制台默认接受当前监听端口上的 `127.0.0.1`、`localhost`、`[::1]`，以及配置的具体监听地址。通过 VPN、反向代理或其他 Docker 映射端口访问时，在 `config.json` 的 `server.allowed_hosts` 中列出浏览器使用的地址，例如 `["sync.example.com", "100.64.0.2:8011", "[fd00::2]:8011", "localhost:18011"]`，保存后重启。填写域名或 IP，可带端口；省略端口仅允许 HTTP/HTTPS 默认端口，不能填写 URL 或通配符。监听 `0.0.0.0` 或 `::` 不会自动允许任意访问地址。反向代理需保留浏览器的 Host，并将协议正确传递给应用。
 

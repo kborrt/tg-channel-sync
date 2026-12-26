@@ -38,6 +38,10 @@ def temp_dir() -> Path:
     return app_root() / "temp"
 
 
+def download_dir() -> Path:
+    return app_root() / "download"
+
+
 def logs_dir() -> Path:
     return data_dir() / "logs"
 

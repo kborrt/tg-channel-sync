@@ -38,6 +38,7 @@ class FrozenAppPathsTests(unittest.TestCase):
                     self.assertEqual(app_paths.config_file(), runtime_root.resolve() / "config.json")
                     self.assertEqual(app_paths.data_dir(), runtime_root.resolve() / "data")
                     self.assertEqual(app_paths.temp_dir(), runtime_root.resolve() / "temp")
+                    self.assertEqual(app_paths.download_dir(), runtime_root.resolve() / "download")
                     self.assertEqual(app_paths.logs_dir(), runtime_root.resolve() / "data" / "logs")
                     self.assertEqual(
                         app_paths.sessions_dir(), runtime_root.resolve() / "data" / "sessions"

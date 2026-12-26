@@ -1,6 +1,7 @@
 services:
   tg-channel-sync:
     image: ghcr.io/kborrt/tg-channel-sync:latest
+    build: .
     container_name: tg-channel-sync
     restart: always
     ports:
@@ -14,3 +15,4 @@ services:
       - ./config.json:/app/config.json
       - ./data:/app/data
       - ./temp:/app/temp
+      - ./download:/app/download

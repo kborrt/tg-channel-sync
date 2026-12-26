@@ -1,0 +1,252 @@
+// 本地下载订阅、任务记录和运行参数的页面操作。
+(() => {
+  const api = window.TgcsApi;
+  function normalizeSubscriptionPayload(form) {
+    const mediaTypes = Array.isArray(form.media_types) ? form.media_types.filter(Boolean) : [];
+    const extensions = value => String(value || "").split(/[\r\n,;，；]+/).map(item => item.replace(/^[.*]+|[.*]+$/g, "").trim().replace(/^\./, "").toLowerCase()).filter(Boolean);
+    return {
+      source: String(form.source || "").trim(),
+      folder: String(form.folder || "").trim(),
+      mode: ["both", "history", "realtime"].includes(form.mode) ? form.mode : "both",
+      history: ["recent", "all", "range"].includes(form.history) ? form.history : "recent",
+      start_id: Number(form.start_id || 0) || 0,
+      end_id: Number(form.end_id || 0) || 0,
+      media_types: mediaTypes,
+      include_extensions: extensions(form.include_extensions),
+      exclude_extensions: extensions(form.exclude_extensions),
+      min_bytes: Math.max(0, Number(form.min_bytes || 0) || 0),
+      max_bytes: Math.max(0, Number(form.max_bytes || 0) || 0),
+      save_caption: Boolean(form.save_caption)
+    };
+  }
+
+  const downloadsMethods = {
+    async loadDownloads() {
+      const request = this.downloadsRequest = (this.downloadsRequest || 0) + 1;
+      const result = api.ensureSuccess(await api.getJson("/api/downloads", {cache: "no-store"}), "加载本地下载失败");
+      if (request !== this.downloadsRequest) return;
+      this.downloads = result;
+      this.downloadServerSettings = {...result.settings};
+      if (!this.downloadsSettingsDirty) this.downloadsSettings = {...result.settings};
+    },
+    startDownloadsPolling() {
+      this.stopDownloadsPolling();
+      this.downloadsTimer = setInterval(() => {
+        this.loadDownloads();
+        this.loadDownloadTasks();
+      }, Math.max(5, Number(this.downloadServerSettings?.poll_seconds || this.downloadsSettings?.poll_seconds || 30)) * 1000);
+      this.loadDownloads();
+      this.loadDownloadTasks();
+    },
+    stopDownloadsPolling() {
+      if (this.downloadsTimer) {
+        clearInterval(this.downloadsTimer);
+        this.downloadsTimer = null;
+      }
+    },
+    async refreshDownloads() {
+      await this.loadDownloads();
+      await this.loadDownloadTasks();
+    },
+    resetDownloadsForAccountSwitch() {
+      this.downloadsRequest++;
+      this.downloadsTasksRequest++;
+      this.downloads = {
+        authorized: false,
+        subscriptions: [],
+        stats: {downloading: 0, pending: 0, done: 0, failed: 0, total_bytes: 0, free_bytes: 0},
+        active: [],
+        settings: {concurrency: 2, retries: 3, min_free_gb: 50, poll_seconds: 30},
+        warning: ""
+      };
+      this.downloadItems = [];
+      this.downloadTotal = 0;
+      this.downloadPage = 1;
+      this.downloadsSettingsDirty = false;
+    },
+    toggleDownloadAdd() {
+      if (this.downloadSaving) return;
+      this.addingDownload = !this.addingDownload;
+      this.editingDownload = null;
+      if (this.addingDownload) this.resetDownloadForm();
+    },
+    resetDownloadForm() {
+      Object.assign(this.downloadForm, {
+        source: "",
+        folder: "",
+        mode: "both",
+        history: "recent",
+        start_id: "",
+        end_id: "",
+        media_types: ["video", "document"],
+        include_extensions: "",
+        exclude_extensions: "",
+        min_bytes: "",
+        max_bytes: "",
+        save_caption: true
+      });
+    },
+    editDownload(item) {
+      if (this.downloadSaving) return;
+      this.editingDownload = item;
+      this.addingDownload = false;
+      Object.assign(this.downloadForm, {
+        source: String(item.source || ""),
+        folder: String(item.folder || ""),
+        mode: item.mode || "both",
+        history: item.history || "recent",
+        start_id: item.start_id || "",
+        end_id: item.end_id || "",
+        media_types: [...(item.media_types || [])],
+        include_extensions: (item.include_extensions || []).join(","),
+        exclude_extensions: (item.exclude_extensions || []).join(","),
+        min_bytes: item.min_bytes || "",
+        max_bytes: item.max_bytes || "",
+        save_caption: Boolean(item.save_caption)
+      });
+    },
+    cancelDownloadEdit() {
+      this.addingDownload = false;
+      this.editingDownload = null;
+      this.resetDownloadForm();
+    },
+    async saveDownload() {
+      if (this.downloadSaving) return;
+      const payload = normalizeSubscriptionPayload(this.downloadForm);
+      if (this.editingDownload) payload.source = String(this.editingDownload.source || payload.source).trim();
+      if (!payload.source) {
+        this.showToast("请填写频道 ID、@用户名或 t.me 链接", "error");
+        return;
+      }
+      if (!payload.media_types.length) {
+        this.showToast("请至少选择一种媒体类型", "error");
+        return;
+      }
+      if (payload.history === "range" && payload.end_id && payload.start_id > payload.end_id) {
+        this.showToast("起始消息 ID 不能大于结束消息 ID", "error");
+        return;
+      }
+      if (payload.max_bytes && payload.min_bytes > payload.max_bytes) {
+        this.showToast("最大文件大小不能小于最小文件大小", "error");
+        return;
+      }
+      this.downloadSaving = true;
+      try {
+        const request = this.editingDownload
+          ? api.requestJson("/api/downloads/subscriptions/" + this.editingDownload.id, {method: "PUT", json: payload})
+          : api.postJson("/api/downloads/subscriptions", payload);
+        const result = api.ensureSuccess(await request, "保存下载订阅失败");
+        this.showToast(result.message || "下载订阅已保存");
+        this.cancelDownloadEdit();
+        await this.refreshDownloads();
+      } catch (error) {
+        this.handleApiError(error, "保存下载订阅失败");
+      } finally {
+        this.downloadSaving = false;
+      }
+    },
+    async changeDownload(item, action, fallback) {
+      const key = action + ":" + item.id;
+      if (this.downloadAction === key) return;
+      this.downloadAction = key;
+      try {
+        const result = api.ensureSuccess(await api.postJson("/api/downloads/subscriptions/" + item.id + "/" + action, {}), fallback);
+        if (result.message) this.showToast(result.message);
+        await this.refreshDownloads();
+      } catch (error) {
+        this.handleApiError(error, fallback);
+      } finally {
+        this.downloadAction = "";
+      }
+    },
+    pauseDownload(item) {
+      return this.changeDownload(item, "pause", "暂停下载失败");
+    },
+    resumeDownload(item) {
+      return this.changeDownload(item, "resume", "恢复下载失败");
+    },
+    async deleteDownload(item) {
+      if (!window.confirm(this.$t("删除这个本地下载订阅吗？已下载文件和记录会保留。"))) return;
+      try {
+        const result = api.ensureSuccess(await api.deleteJson("/api/downloads/subscriptions/" + item.id), "删除下载订阅失败");
+        if (this.editingDownload?.id === item.id) this.cancelDownloadEdit();
+        if (result.message) this.showToast(result.message);
+        await this.refreshDownloads();
+      } catch (error) {
+        this.handleApiError(error, "删除下载订阅失败");
+      }
+    },
+    async retryDownload(item) {
+      return this.retryDownloadTask(item, "retry", "重新排队失败");
+    },
+    async redownloadDownload(item) {
+      return this.retryDownloadTask(item, "redownload", "重新下载失败");
+    },
+    async retryDownloadTask(item, action, fallback) {
+      const key = action + ":" + item.id;
+      if (this.downloadAction === key) return;
+      this.downloadAction = key;
+      try {
+        const result = api.ensureSuccess(await api.postJson("/api/downloads/tasks/" + item.id + "/" + action, {}), fallback);
+        if (result.message) this.showToast(result.message);
+        await this.refreshDownloads();
+      } catch (error) {
+        this.handleApiError(error, fallback);
+      } finally {
+        this.downloadAction = "";
+      }
+    },
+    async selectDownloadView(view) {
+      if (arguments.length === 1 && this.downloadsView === view) return;
+      if (arguments.length > 1) {
+        this.downloadPage = Math.max(1, Number(arguments[1] || 1));
+      } else {
+        this.downloadsView = view;
+        this.downloadPage = 1;
+      }
+      await this.loadDownloadTasks();
+    },
+    async loadDownloadTasks(page) {
+      const requested = Math.max(1, Number(page || this.downloadPage || 1));
+      this.downloadPage = requested;
+      const request = this.downloadsTasksRequest = (this.downloadsTasksRequest || 0) + 1;
+      const params = new URLSearchParams({view: this.downloadsView, page: String(requested), limit: "30"});
+      this.downloadLoading = true;
+      try {
+        const result = api.ensureSuccess(await api.getJson("/api/downloads/tasks?" + params.toString(), {cache: "no-store"}), "加载下载任务失败");
+        if (request !== this.downloadsTasksRequest) return;
+        this.downloadItems = result.items || [];
+        this.downloadTotal = result.total || 0;
+      } catch (error) {
+        if (request === this.downloadsTasksRequest) this.handleApiError(error, "加载下载任务失败");
+      } finally {
+        if (request === this.downloadsTasksRequest) this.downloadLoading = false;
+      }
+    },
+    async saveDownloadSettings() {
+      if (this.downloadSaving) return;
+      const submitted = {...this.downloadsSettings};
+      this.downloadsSettingsDirty = true;
+      this.downloadSaving = true;
+      try {
+        const payload = {
+          concurrency: Number(submitted.concurrency),
+          retries: Number(submitted.retries),
+          min_free_gb: Number(submitted.min_free_gb),
+          poll_seconds: Number(submitted.poll_seconds)
+        };
+        const result = api.ensureSuccess(await api.requestJson("/api/downloads/settings", {method: "PUT", json: payload}), "保存下载设置失败");
+        this.downloadsSettingsDirty = false;
+        this.showToast(result.message || "下载设置已保存");
+        await this.loadDownloads();
+        if (this.workspaceSection === "downloads") this.startDownloadsPolling();
+      } catch (error) {
+        this.handleApiError(error, "保存下载设置失败");
+      } finally {
+        this.downloadSaving = false;
+      }
+    }
+  };
+
+  (window.TgcsMethodGroups ||= {}).downloadsMethods = downloadsMethods;
+})();

@@ -211,10 +211,10 @@ def get_setup_status(config: dict[str, Any] | None = None) -> dict[str, Any]:
     telegram = config["telegram"]
     missing_fields: list[str] = []
 
-    if not telegram["bot_token"]:
-        missing_fields.append("telegram.bot_token")
+    has_api_credentials = bool(telegram["api_id"] > 0 and telegram["api_hash"])
+    if not telegram["bot_token"] and not has_api_credentials:
+        missing_fields.extend(["telegram.api_id", "telegram.api_hash"])
 
-    has_api_credentials = bool(telegram["api_id"] and telegram["api_hash"])
     first_run = (
         not telegram["bot_token"]
         and not has_api_credentials
