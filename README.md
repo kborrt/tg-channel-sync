@@ -12,7 +12,7 @@ Configure Telegram access, mappings and filters, and monitor tasks and logs in y
 
 自托管的 Telegram 频道同步与历史迁移工具。提供 Web 控制台、Windows / Linux 原生发行包和 Docker 部署方式。
 
-[下载](https://github.com/RRHTY/tg-channel-sync/releases) · [使用指南](docs/usage.md) · [开发与构建](docs/development.md)
+[下载](https://github.com/RRHTY/tg-channel-sync/releases) · [使用指南](docs/usage.md) · [功能与操作指南](docs/workbench-features.md) · [开发与构建](docs/development.md)
 
 ## 功能
 
