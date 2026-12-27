@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+from services.sync_services import normalize_channel_username
 from sync_worker.downloads.files import sanitize_name
 
 
@@ -11,6 +12,7 @@ PUBLIC_LINK_RE = re.compile(
     r"(?:https?://)?(?:www\.)?t\.me/([^/?#\s]+)(?:[/?#][^\s]*)?$",
     re.IGNORECASE,
 )
+SOURCE_TYPES = ("channel", "saved", "private")
 MEDIA_TYPE_ORDER = (
     "photo",
     "video",
@@ -44,13 +46,82 @@ def _chat_reference(reference: str) -> int | str:
     return f"@{reference}"
 
 
+def _source_type(value: Any) -> str:
+    kind = str(value or "channel").strip().lower()
+    return kind if kind in SOURCE_TYPES else "channel"
+
+
+def subscription_source_type(subscription: dict[str, Any]) -> str:
+    options = subscription.get("options")
+    raw = subscription.get("source_type")
+    if raw is None and isinstance(options, dict):
+        raw = options.get("source_type")
+    return _source_type(raw)
+
+
 async def _latest_message_id(client: Any, chat_id: int) -> int:
     async for message in client.get_chat_history(chat_id, limit=1):
         return int(getattr(message, "id", 0) or 0)
     return 0
 
 
-async def resolve_source(client: Any, source: str) -> dict[str, Any]:
+async def resolve_source(client: Any, source: str, source_type: str = "channel") -> dict[str, Any]:
+    kind = _source_type(source_type)
+    owner = int(getattr(getattr(client, "me", None), "id", 0) or 0)
+    if kind == "saved":
+        if owner <= 0:
+            raise ValueError("请先登录 Telegram 个人账号")
+        latest_id = await _latest_message_id(client, owner)
+        return {
+            "chat_id": owner,
+            "title": "收藏夹",
+            "username": "",
+            "source_type": kind,
+            "latest_id": latest_id,
+        }
+    if kind == "private":
+        if owner <= 0:
+            raise ValueError("请先登录 Telegram 个人账号")
+        raw_value = str(source or "").strip()
+        reference = _clean_reference(raw_value)
+        if reference.isdigit():
+            peer: int | str = int(reference)
+        else:
+            username = normalize_channel_username(raw_value) or (
+                reference if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", reference or "") else ""
+            )
+            if not username:
+                raise ValueError("请填写私聊对象的用户 ID、@用户名或 t.me 链接")
+            peer = f"@{username}"
+        try:
+            chat = await client.get_chat(peer)
+        except Exception as exc:
+            raise ValueError(f"无法访问私聊 {source}: {exc}") from exc
+        chat_id = int(getattr(chat, "id", 0) or 0)
+        if (
+            chat is None
+            or chat_id <= 0
+            or _chat_type_name(chat) not in {"", "private", "bot"}
+        ):
+            raise ValueError("请选择个人或机器人私聊；频道或群组请选择对应来源类型")
+        if chat_id == owner:
+            raise ValueError("自己的账号请直接选择收藏夹")
+        username = str(getattr(chat, "username", "") or "").strip().lstrip("@")
+        title = str(
+            getattr(chat, "first_name", None)
+            or getattr(chat, "title", None)
+            or username
+            or chat_id
+        )
+        latest_id = await _latest_message_id(client, chat_id)
+        return {
+            "chat_id": chat_id,
+            "title": title,
+            "username": username,
+            "source_type": kind,
+            "latest_id": latest_id,
+        }
+
     reference = _clean_reference(source)
     if not reference:
         raise ValueError("请填写频道 ID、@用户名或公开频道链接")
@@ -68,7 +139,13 @@ async def resolve_source(client: Any, source: str) -> dict[str, Any]:
     latest_id = await _latest_message_id(client, chat_id)
     username = str(getattr(chat, "username", "") or "").strip().lstrip("@")
     title = str(getattr(chat, "title", "") or username or chat_id)
-    return {"chat_id": chat_id, "title": title, "username": username, "latest_id": latest_id}
+    return {
+        "chat_id": chat_id,
+        "title": title,
+        "username": username,
+        "source_type": kind,
+        "latest_id": latest_id,
+    }
 
 
 def _message_date(message: Any) -> datetime:
@@ -86,11 +163,17 @@ def _extension(file_name: str, media_type: str) -> str:
     return defaults.get(media_type, "")
 
 
-def _message_link(chat_id: int, username: str, message_id: int) -> str:
+def _message_link(chat_id: int, username: str, message_id: int, source_type: str = "channel") -> str:
+    if source_type == "channel":
+        if username:
+            return f"https://t.me/{username}/{message_id}"
+        internal_id = str(abs(chat_id)).removeprefix("100")
+        return f"https://t.me/c/{internal_id}/{message_id}"
+    if source_type == "saved":
+        return f"https://t.me/c/{chat_id}/{message_id}"
     if username:
         return f"https://t.me/{username}/{message_id}"
-    internal_id = str(abs(chat_id)).removeprefix("100")
-    return f"https://t.me/c/{internal_id}/{message_id}"
+    return f"tg://openmessage?user_id={chat_id}&message_id={message_id}"
 
 
 def _message_body(message: Any) -> str:
@@ -106,14 +189,22 @@ def _caption_text(subscription: dict[str, Any], message: Any, message_id: int) -
     body = _message_body(message)
     if not body:
         return ""
+    source_type = subscription_source_type(subscription)
     username = str(subscription.get("username") or "")
     chat_id = int(subscription["chat_id"])
     published_at = _message_date(message)
+    title = str(subscription.get("title") or subscription.get("folder") or "")
+    if source_type == "saved":
+        origin_label = f"来源: {title or '收藏夹'}"
+    elif source_type == "private":
+        origin_label = f"私聊: {title}"
+    else:
+        origin_label = f"频道: {title}"
     return "\n".join([
-        f"频道: {subscription.get('title') or subscription.get('folder')}",
+        origin_label,
         f"发布时间: {published_at.isoformat(timespec='seconds')}",
         f"消息 ID: {message_id}",
-        f"消息链接: {_message_link(chat_id, username, message_id)}",
+        f"消息链接: {_message_link(chat_id, username, message_id, source_type)}",
         "",
         body,
     ])
@@ -176,6 +267,12 @@ async def _load_page(client: Any, chat_id: int, offset_id: int) -> list[Any]:
     return messages
 
 
+def _in_chat(message: Any, chat_id: int) -> bool:
+    chat = getattr(message, "chat", None)
+    peer_id = getattr(chat, "id", None)
+    return peer_id is None or int(peer_id) == int(chat_id)
+
+
 async def _history_messages(
     client: Any, subscription: dict[str, Any]
 ) -> tuple[list[Any], dict[str, int]]:
@@ -202,6 +299,7 @@ async def _history_messages(
     in_range = [
         item for item in page
         if lower_bound <= int(item.id) and (not upper_bound or int(item.id) <= upper_bound)
+        and _in_chat(item, chat_id)
     ]
     if not page:
         return [], {"history_cursor": 0, "history_done": 1}
@@ -225,7 +323,10 @@ async def _live_messages(
         page = await _load_page(client, chat_id, page_cursor)
         if not page:
             break
-        collected.extend(item for item in page if live_cursor < int(item.id) <= upper_id)
+        collected.extend(
+            item for item in page
+            if live_cursor < int(item.id) <= upper_id and _in_chat(item, chat_id)
+        )
         lowest_id = min(int(item.id) for item in page)
         if len(page) < PAGE_SIZE or lowest_id <= live_cursor:
             break
@@ -242,7 +343,11 @@ async def scan_page(
     )
     tasks = []
     for message in messages:
-        if getattr(message, "empty", False) or getattr(message, "service", False):
+        if (
+            getattr(message, "empty", False)
+            or getattr(message, "service", False)
+            or not _in_chat(message, int(subscription["chat_id"]))
+        ):
             continue
         tasks.extend(_make_tasks(subscription, message))
     return tasks, cursors

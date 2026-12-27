@@ -21,7 +21,7 @@ Configure Telegram access, mappings and filters, and monitor tasks and logs in y
 | 自动同步 | 频道、群组、收藏夹、个人和机器人私聊之间转发新消息，支持多对多映射和[私聊双向同步](docs/usage.md#收藏夹与私聊) |
 | API 复制 | 通过辅助账号复制指定范围内的历史消息 |
 | 下载重传 | 下载媒体后重新上传，支持大文件和媒体组 |
-| 本地下载 | 将频道媒体直接保存到 NAS，支持历史补档和实时跟踪 |
+| 本地下载 | 将频道、收藏夹、个人/机器人私聊的媒体直接保存到 NAS，支持历史补档和实时跟踪 |
 | JSON 导入 | 从 Telegram Desktop 单聊天导出的 `result.json` 和本地媒体恢复消息 |
 
 支持类型与正则过滤、尽量恢复回复关系、消息链接改写、历史任务续传及多 Bot 上传池。具体支持范围见[功能矩阵](docs/usage.md#功能矩阵)。

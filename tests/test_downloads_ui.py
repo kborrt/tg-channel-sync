@@ -52,17 +52,60 @@ for (const file of ['static/ui-components.js', 'static/help-hint.js', 'static/co
   let payload, errors = [];
   const state = {...root.data(), ...context.window.TgcsAppMethods, ...root.components.DownloadsPanel.methods, ...root.components.DownloadsPanel.computed, downloadSaving: false, editingDownload: null, showToast: message => errors.push(message), handleApiError(error, fallback) {errors.push(fallback);}, cancelDownloadEdit() {}, refreshDownloads: async () => {}};
   for (const [name, getter] of Object.entries(root.components.DownloadsPanel.computed)) Object.defineProperty(state, name, {get: () => getter.call(state)});
-  Object.assign(state.downloadForm, {source: ' @example ', folder: ' Movies ', mode: 'bad', history: 'range', start_id: '20', end_id: '10', media_types: ['video', ''], include_extensions: '.MP4, mkv;;zip', exclude_extensions: ' exe ', min_bytes: '1', max_bytes: '2', save_caption: true});
+  Object.assign(state.downloadForm, {source: ' @example ', source_type: 'channel', folder: ' Movies ', mode: 'bad', history: 'range', start_id: '20', end_id: '10', media_types: ['video', ''], include_extensions: '.MP4, mkv;;zip', exclude_extensions: ' exe ', min_bytes: '1', max_bytes: '2', save_caption: true});
   await state.saveDownload();
   assert.deepEqual(errors, ['起始消息 ID 不能大于结束消息 ID']);
   assert.equal(state.downloadSaving, false);
   Object.assign(state.downloadForm, {start_id: '10', end_id: '20'});
   await state.saveDownload();
-  assert.equal(JSON.stringify(payload), JSON.stringify({source: '@example', folder: 'Movies', mode: 'both', history: 'range', start_id: 10, end_id: 20, media_types: ['video'], include_extensions: ['mp4', 'mkv', 'zip'], exclude_extensions: ['exe'], min_bytes: 1, max_bytes: 2, save_caption: true}));
+  assert.equal(JSON.stringify(payload), JSON.stringify({source: '@example', source_type: 'channel', folder: 'Movies', mode: 'both', history: 'range', start_id: 10, end_id: 20, media_types: ['video'], include_extensions: ['mp4', 'mkv', 'zip'], exclude_extensions: ['exe'], min_bytes: 1, max_bytes: 2, save_caption: true}));
   assert.equal(state.downloadSaving, false);
   state.downloadForm.source = '';
   await state.saveDownload();
-  assert.deepEqual(errors.slice(-1), ['请填写频道 ID、@用户名或 t.me 链接']);
+  assert.deepEqual(errors.slice(-1), ['请填写频道或私聊的 ID、@用户名或 t.me 链接']);
+})().catch(error => {console.error(error); process.exitCode = 1;});
+''')
+
+    def test_saved_and_private_sources_submit_and_edit_preserve_type(self):
+        self.run_with_api(r'''
+(async () => {
+  let posted = [], putBody = null;
+  context.window.TgcsApi = {
+    postJson: async (url, value) => {posted.push(value); return {status: 'success', message: 'saved'};},
+    requestJson: async (url, options) => {putBody = options.json; return {status: 'success', message: 'saved'};},
+    ensureSuccess: value => value
+  };
+  vm.runInContext(require('./tests/frontend_assets.cjs').read('static/app-methods.js'), context);
+  let errors = [];
+  const state = {...root.data(), ...context.window.TgcsAppMethods, ...root.components.DownloadsPanel.methods, ...root.components.DownloadsPanel.computed, downloadSaving: false, editingDownload: null, showToast: message => errors.push(message), handleApiError(error, fallback) {errors.push(fallback);}, cancelDownloadEdit() {}, refreshDownloads: async () => {}};
+  for (const [name, getter] of Object.entries(root.components.DownloadsPanel.computed)) Object.defineProperty(state, name, {get: () => getter.call(state)});
+
+  Object.assign(state.downloadForm, {source_type: 'saved', source: '', media_types: ['video']});
+  await state.saveDownload();
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].source_type, 'saved');
+  assert.equal(posted[0].source, '');
+
+  Object.assign(state.downloadForm, {source_type: 'private', source: '  ', media_types: ['video']});
+  await state.saveDownload();
+  assert.equal(posted.length, 1);
+  assert.equal(errors.at(-1), '请填写私聊对象的用户 ID、@用户名或 t.me 链接');
+
+  Object.assign(state.downloadForm, {source: ' https://t.me/friend123 '});
+  await state.saveDownload();
+  assert.equal(posted.length, 2);
+  assert.equal(posted[1].source_type, 'private');
+  assert.equal(posted[1].source, 'https://t.me/friend123');
+
+  state.editingDownload = {id: 5, source_type: 'private', source: '@friend123'};
+  state.downloadForm.source_type = 'saved';
+  state.downloadForm.source = 'hacked';
+  await state.saveDownload();
+  assert.equal(putBody.source_type, 'private');
+  assert.equal(putBody.source, '@friend123');
+
+  assert.equal(state.sourceTypeLabel({source_type: 'saved'}), '收藏夹');
+  assert.equal(state.sourceDisplay({source_type: 'saved', source: 'saved'}), '收藏夹');
 })().catch(error => {console.error(error); process.exitCode = 1;});
 ''')
 

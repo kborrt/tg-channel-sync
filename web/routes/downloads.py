@@ -10,7 +10,12 @@ from pydantic import BaseModel, Field
 import database as db
 from sync_worker.downloads import scheduler
 from sync_worker.downloads.files import ensure_download_dir, sanitize_name
-from sync_worker.downloads.source import MEDIA_TYPES, _latest_message_id
+from sync_worker.downloads.source import (
+    MEDIA_TYPES,
+    SOURCE_TYPES,
+    _latest_message_id,
+    subscription_source_type,
+)
 
 
 router = APIRouter(prefix="/api/downloads", tags=["downloads"])
@@ -18,6 +23,7 @@ router = APIRouter(prefix="/api/downloads", tags=["downloads"])
 
 class SubscriptionPayload(BaseModel):
     source: str = Field(default="", max_length=300)
+    source_type: Literal["channel", "saved", "private"] = "channel"
     folder: str = Field(default="", max_length=100)
     mode: Literal["both", "history", "realtime"] = "both"
     history: Literal["recent", "all", "range"] = "recent"
@@ -39,8 +45,10 @@ class SettingsPayload(BaseModel):
 
 
 def _validate_subscription(payload: SubscriptionPayload) -> None:
-    if not payload.source.strip():
-        raise HTTPException(status_code=400, detail="请填写频道 ID、@用户名或 t.me 链接")
+    if payload.source_type not in SOURCE_TYPES:
+        raise HTTPException(status_code=400, detail="来源类型无效")
+    if payload.source_type != "saved" and not payload.source.strip():
+        raise HTTPException(status_code=400, detail="请填写频道或私聊的 ID、@用户名或 t.me 链接")
     if not payload.media_types or any(item not in MEDIA_TYPES for item in payload.media_types):
         raise HTTPException(status_code=400, detail="请至少选择一种有效的媒体类型")
     if payload.max_bytes and payload.min_bytes > payload.max_bytes:
@@ -50,10 +58,16 @@ def _validate_subscription(payload: SubscriptionPayload) -> None:
 
 
 def _serialize_subscription(row: dict, counts: dict[str, int]) -> dict:
+    source_type = subscription_source_type(row)
     return {
         **row,
         **(row.get("options") or {}),
-        "source": f"@{row['username']}" if row.get("username") else str(row.get("chat_id") or ""),
+        "source_type": source_type,
+        "source": (
+            "saved" if source_type == "saved"
+            else f"@{row['username']}" if row.get("username")
+            else str(row.get("chat_id") or "")
+        ),
         **counts,
     }
 
@@ -110,7 +124,11 @@ async def add_subscription(payload: SubscriptionPayload):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (OSError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return {"status": "success", "message": "下载订阅已添加", "subscription": subscription}
+    return {
+        "status": "success",
+        "message": "下载订阅已添加",
+        "subscription": _serialize_subscription(subscription, {}),
+    }
 
 
 @router.put("/subscriptions/{subscription_id}")
@@ -123,6 +141,7 @@ async def update_subscription(subscription_id: int, payload: SubscriptionPayload
 
     current_options = current["options"] or {}
     options = scheduler._normalize_options(payload.model_dump())
+    options["source_type"] = subscription_source_type(current)
     options["folder"] = sanitize_name(str(payload.folder or current["title"]).strip(), current["title"])
     range_changed = any(
         options[key] != current_options.get(key) for key in ("history", "start_id", "end_id")

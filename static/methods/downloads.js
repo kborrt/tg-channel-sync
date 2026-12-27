@@ -6,6 +6,7 @@
     const extensions = value => String(value || "").split(/[\r\n,;，；]+/).map(item => item.replace(/^[.*]+|[.*]+$/g, "").trim().replace(/^\./, "").toLowerCase()).filter(Boolean);
     return {
       source: String(form.source || "").trim(),
+      source_type: ["channel", "saved", "private"].includes(form.source_type) ? form.source_type : "channel",
       folder: String(form.folder || "").trim(),
       mode: ["both", "history", "realtime"].includes(form.mode) ? form.mode : "both",
       history: ["recent", "all", "range"].includes(form.history) ? form.history : "recent",
@@ -73,6 +74,7 @@
     resetDownloadForm() {
       Object.assign(this.downloadForm, {
         source: "",
+        source_type: "channel",
         folder: "",
         mode: "both",
         history: "recent",
@@ -92,6 +94,7 @@
       this.addingDownload = false;
       Object.assign(this.downloadForm, {
         source: String(item.source || ""),
+        source_type: item.source_type || "channel",
         folder: String(item.folder || ""),
         mode: item.mode || "both",
         history: item.history || "recent",
@@ -113,9 +116,13 @@
     async saveDownload() {
       if (this.downloadSaving) return;
       const payload = normalizeSubscriptionPayload(this.downloadForm);
-      if (this.editingDownload) payload.source = String(this.editingDownload.source || payload.source).trim();
-      if (!payload.source) {
-        this.showToast("请填写频道 ID、@用户名或 t.me 链接", "error");
+      if (this.editingDownload) {
+        payload.source = this.editingDownload.source_type === "saved" ? "saved" : String(this.editingDownload.source || payload.source).trim();
+        payload.source_type = ["channel", "saved", "private"].includes(this.editingDownload.source_type) ? this.editingDownload.source_type : "channel";
+      }
+      if (payload.source_type === "saved") payload.source = "";
+      if (payload.source_type !== "saved" && !payload.source) {
+        this.showToast(payload.source_type === "private" ? "请填写私聊对象的用户 ID、@用户名或 t.me 链接" : "请填写频道或私聊的 ID、@用户名或 t.me 链接", "error");
         return;
       }
       if (!payload.media_types.length) {

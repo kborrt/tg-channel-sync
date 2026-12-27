@@ -37,6 +37,7 @@ const app = createApp({
       },
       downloadForm: {
         source: "",
+        source_type: "channel",
         folder: "",
         mode: "both",
         history: "recent",

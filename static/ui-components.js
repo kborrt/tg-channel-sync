@@ -110,10 +110,11 @@ const ChatName = {
 
 const ChatEndpoint = {
   components: { FieldGroup, ChatName },
-  props: ["label", "kind", "modelValue"],
+  props: { label: String, kind: String, modelValue: String, disabled: { type: Boolean, default: false } },
   emits: ["update:kind", "update:modelValue"],
   methods: {
     selectKind(kind) {
+      if (this.disabled) return;
       this.$emit("update:modelValue", "");
       this.$emit("update:kind", kind);
     },
@@ -121,12 +122,12 @@ const ChatEndpoint = {
   template: `<field-group :label="label" :hint="kind === 'private' ? '由已登录的 Telegram 账号收发。机器人私聊请先在 Telegram 中启动。' : ''">
     <template #extra><chat-name :value="modelValue" :kind="kind" :only-name="true"></chat-name></template>
     <div class="chat-endpoint">
-      <select class="input-box" :title="$t(kind === 'private' ? '私聊（人 / 机器人）' : kind === 'saved' ? '收藏夹' : '频道 / 群组')" :value="kind" @change="selectKind($event.target.value)">
+      <select class="input-box" :disabled="disabled" :title="$t(kind === 'private' ? '私聊（人 / 机器人）' : kind === 'saved' ? '收藏夹' : '频道 / 群组')" :value="kind" @change="selectKind($event.target.value)">
         <option value="channel">{{ $t('频道 / 群组') }}</option>
         <option value="saved">{{ $t('收藏夹') }}</option>
         <option value="private">{{ $t('私聊') }}</option>
       </select>
-      <input v-if="kind !== 'saved'" class="input-box" :value="modelValue" :aria-label="$t(label) + ' · ' + $t('ID、@用户名或 t.me 链接')"
+      <input v-if="kind !== 'saved'" class="input-box" :disabled="disabled" :value="modelValue" :aria-label="$t(label) + ' · ' + $t('ID、@用户名或 t.me 链接')"
         :title="$t('ID、@用户名或 t.me 链接')" :placeholder="$t('ID、用户名或链接')" @input="$emit('update:modelValue', $event.target.value)">
     </div>
   </field-group>`,

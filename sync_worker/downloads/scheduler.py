@@ -9,7 +9,7 @@ import database as db
 from pyrogram.errors import FloodPremiumWait, FloodWait
 from telegram_runtime import state as telegram_state
 from sync_worker.downloads.files import download_file, ensure_download_dir, sanitize_name
-from sync_worker.downloads.source import MEDIA_TYPES, resolve_source, scan_page
+from sync_worker.downloads.source import MEDIA_TYPES, SOURCE_TYPES, resolve_source, scan_page
 
 
 DEFAULT_RETRIES = 3
@@ -296,7 +296,9 @@ async def create_subscription(payload: dict[str, Any]) -> dict[str, Any]:
     owner_user_id = owner_id()
     if client is None or owner_user_id <= 0:
         raise ValueError("请先登录 Telegram 个人账号")
-    source = await resolve_source(client, payload["source"])
+    source = await resolve_source(
+        client, payload.get("source") or "", payload.get("source_type") or "channel"
+    )
     if client is not _ready_client() or owner_user_id != owner_id():
         raise ValueError("Telegram 账号已切换，请重新添加下载订阅")
     options = _normalize_options(payload)
@@ -323,7 +325,9 @@ async def create_subscription(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _normalize_options(payload: dict[str, Any]) -> dict[str, Any]:
+    source_type = str(payload.get("source_type") or "channel").strip().lower()
     return {
+        "source_type": source_type if source_type in SOURCE_TYPES else "channel",
         "mode": payload["mode"],
         "folder": sanitize_name(
             str(payload.get("folder") or payload.get("source") or "").strip().lstrip("@"), "channel"

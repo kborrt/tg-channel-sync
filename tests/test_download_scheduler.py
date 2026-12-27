@@ -27,20 +27,26 @@ class FakeClient:
         self.me = SimpleNamespace(id=owner_id)
         self.is_initialized = True
         self.messages = {}
+        self.histories = {}
+        self.chats = {}
 
     async def get_chat(self, ref):
+        if ref in self.chats:
+            return self.chats[ref]
         return SimpleNamespace(id=-100777, type="channel", title="测试频道", username="demo777")
 
     async def get_chat_history(self, chat_id, limit=0, offset_id=0):
+        pool = self.histories.get(chat_id, self.messages)
         items = sorted(
-            (m for m in self.messages.values() if not offset_id or m.id < offset_id),
+            (m for m in pool.values() if not offset_id or m.id < offset_id),
             key=lambda m: m.id, reverse=True,
         )
         for item in items[:limit or None]:
             yield item
 
     async def get_messages(self, chat_id, msg_id):
-        return self.messages.get(msg_id)
+        pool = self.histories.get(chat_id, self.messages)
+        return pool.get(msg_id)
 
     async def stream_media(self, message, offset=0):
         data = b"x" * 2000
@@ -147,3 +153,102 @@ class DownloadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(other_view["subscriptions"], [])
         with self.assertRaises(Exception):
             await api_downloads.pause_subscription(created["subscription"]["id"])
+
+    async def test_saved_and_private_subscriptions_are_account_scoped_and_keep_source_type(self):
+        friend_chat = SimpleNamespace(id=888, type="private", first_name="好友", username="friend888", title=None)
+        self.client.chats[888] = friend_chat
+        self.client.chats["@friend888"] = friend_chat
+        self.client.histories[555] = {1: make_message(1, b"saved-1")}
+        self.client.histories[888] = {
+            1: make_message(1, b"dm-in"),
+            2: make_message(2, b"dm-out"),
+        }
+        self.client.histories[555][1].chat = SimpleNamespace(id=555)
+        for item in self.client.histories[888].values():
+            item.chat = SimpleNamespace(id=888)
+        self.client.histories[555][1].document.file_unique_id = "saved-u1"
+        for idx, item in enumerate(self.client.histories[888].values(), start=1):
+            item.document.file_unique_id = f"dm-u{idx}"
+
+        saved_res = await api_downloads.add_subscription(api_downloads.SubscriptionPayload(
+            source_type="saved", source="ignored-input", media_types=["document"], mode="history", history="all",
+        ))
+        saved_sub = saved_res["subscription"]
+        self.assertEqual(saved_sub["source_type"], "saved")
+        self.assertEqual(saved_sub["source"], "saved")
+        self.assertEqual(saved_sub["chat_id"], 555)
+
+        dm_res = await api_downloads.add_subscription(api_downloads.SubscriptionPayload(
+            source_type="private", source="888", folder="好友归档",
+            media_types=["document"], mode="both", history="all",
+        ))
+        dm_sub = dm_res["subscription"]
+        self.assertEqual(dm_sub["source_type"], "private")
+        self.assertEqual(dm_sub["chat_id"], 888)
+        self.assertEqual(dm_sub["source"], "@friend888")
+
+        bot_chat = SimpleNamespace(id=909, type="bot", first_name="资源Bot", username="res_bot", title=None)
+        self.client.chats["@res_bot"] = bot_chat
+        self.client.histories[909] = {5: make_message(5, b"bot-file")}
+        self.client.histories[909][5].chat = SimpleNamespace(id=909)
+        self.client.histories[909][5].document.file_unique_id = "bot-u5"
+        bot_res = await api_downloads.add_subscription(api_downloads.SubscriptionPayload(
+            source_type="private", source="@res_bot", media_types=["document"],
+            mode="history", history="all",
+        ))
+        self.assertEqual(bot_res["subscription"]["source_type"], "private")
+        self.assertEqual(bot_res["subscription"]["chat_id"], 909)
+
+        # 重复添加同一私聊复用同一订阅行
+        dup = await api_downloads.add_subscription(api_downloads.SubscriptionPayload(
+            source_type="private", source="888", folder="好友归档", media_types=["document"],
+            mode="both", history="all",
+        ))
+        self.assertEqual(dup["subscription"]["id"], dm_sub["id"])
+
+        for row in await database.list_download_subscriptions(555):
+            await scheduler._scan_subscription(self.client, row)
+
+        records, total = await database.list_download_tasks(555, view="records", limit=100)
+        self.assertEqual(total, 4)
+        self.assertEqual({r["chat_id"] for r in records}, {555, 888, 909})
+        self.assertTrue(all(
+            Path(r["file_path"]).parts[0] in {"收藏夹", "好友归档", "资源Bot"} for r in records
+        ))
+
+        # 切换账号后看不到原账号的收藏夹/私聊订阅
+        self.client.me.id = 777
+        other_view = await api_downloads.get_downloads()
+        self.assertEqual(other_view["subscriptions"], [])
+        saved_other = await scheduler.create_subscription({
+            "source_type": "saved", "source": "", "mode": "realtime",
+            "history": "recent", "media_types": ["document"],
+        })
+        self.assertEqual(saved_other["chat_id"], 777)
+        self.assertNotEqual(saved_other["id"], saved_sub["id"])
+
+        # 切回原账号并尝试在编辑接口篡改 source_type，实际保持不变
+        self.client.me.id = 555
+        updated = await api_downloads.update_subscription(
+            dm_sub["id"],
+            api_downloads.SubscriptionPayload(
+                source_type="saved", source="something-else", folder="新目录",
+                media_types=["document"], mode="history", history="recent",
+            ),
+        )
+        self.assertEqual(updated["status"], "success")
+        refreshed = await database.get_download_subscription(dm_sub["id"])
+        self.assertEqual(refreshed["options"]["source_type"], "private")
+        self.assertEqual(refreshed["options"]["folder"], "新目录")
+        self.assertEqual(refreshed["chat_id"], 888)
+
+        # 删除后重新添加同一私聊，复用原订阅与原下载记录
+        self.assertTrue(await database.delete_download_subscription(dm_sub["id"], owner_user_id=555))
+        readded = await scheduler.create_subscription({
+            "source_type": "private", "source": "888", "mode": "history",
+            "history": "all", "folder": "好友归档", "media_types": ["document"],
+        })
+        self.assertEqual(readded["id"], dm_sub["id"])
+        await scheduler._scan_subscription(self.client, readded)
+        _, total_after = await database.list_download_tasks(555, view="records", limit=100)
+        self.assertEqual(total_after, 4)
