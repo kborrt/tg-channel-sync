@@ -1,6 +1,8 @@
 """投递确认与消息去重映射；待确认状态与映射写入保持原事务边界。"""
 from __future__ import annotations
 import aiosqlite
+from storage import state
+from storage.delivery_batch import invalidate
 from storage.connection import (
     _run_in_db,
     _fetchall,
@@ -20,7 +22,7 @@ class MessageDeliveryPendingError(RuntimeError):
         self.source_id = source_id
         self.target_id = target_id
         self.msg_ids = msg_ids
-        super().__init__(f"消息发送结果待确认: 源 {source_id}，目标 {target_id}，消息 {msg_ids}")
+        super().__init__(f"消息回执异常: 源 {source_id}，目标 {target_id}，消息 {msg_ids}")
 
 
 async def save_msg_mapping(
@@ -35,6 +37,22 @@ async def save_msg_mapping(
     owner_id = _delivery_owner_id(target_channel_id, owner_user_id)
     if target_channel_id == -1:
         _require_saved_owner(owner_id)
+    sql, mapping_params = mapping_statement(source_channel_id, source_msg_id, target_channel_id, target_msg_id,
+                                            owner_id, overwrite, sender_identity)
+    async def action(conn: aiosqlite.Connection):
+        await conn.execute(sql, mapping_params)
+        invalidate(source_channel_id, target_channel_id, owner_id, source_msg_id)
+        await conn.execute(
+            "DELETE FROM message_sync_receipts "
+            "WHERE source_channel_id = ? AND source_msg_id = ? AND target_channel_id = ? AND owner_user_id = ?",
+            (source_channel_id, source_msg_id, target_channel_id, owner_id),
+        )
+
+    await _run_in_db(action, commit=True)
+
+
+def mapping_statement(source_channel_id, source_msg_id, target_channel_id, target_msg_id,
+                      owner_id, overwrite, sender_identity):
     sql = (
         "INSERT OR REPLACE INTO message_mappings "
         "(source_channel_id, source_msg_id, target_channel_id, target_msg_id, sender_identity) VALUES (?, ?, ?, ?, ?)"
@@ -58,15 +76,7 @@ async def save_msg_mapping(
         mapping_params = (owner_id, source_channel_id, source_msg_id, target_channel_id, target_msg_id)
     else:
         mapping_params = (source_channel_id, source_msg_id, target_channel_id, target_msg_id, sender_identity)
-    async def action(conn: aiosqlite.Connection):
-        await conn.execute(sql, mapping_params)
-        await conn.execute(
-            "DELETE FROM message_sync_receipts "
-            "WHERE source_channel_id = ? AND source_msg_id = ? AND target_channel_id = ? AND owner_user_id = ?",
-            (source_channel_id, source_msg_id, target_channel_id, owner_id),
-        )
-
-    await _run_in_db(action, commit=True)
+    return sql, mapping_params
 
 
 async def get_message_sender_identity(source_channel_id: int, source_msg_id: int, target_channel_id: int) -> str | None:
@@ -98,17 +108,18 @@ async def prepare_message_delivery(
         # Reserve the entire group before any Telegram operation, including across connections.
         await conn.execute("BEGIN IMMEDIATE")
         if not force:
-            pending_ids = []
-            for msg_id in unique_ids:
-                cursor = await conn.execute(
-                    "SELECT 1 FROM message_sync_receipts "
-                    "WHERE source_channel_id = ? AND source_msg_id = ? AND target_channel_id = ? AND owner_user_id = ?",
-                    (source_channel_id, msg_id, target_channel_id, owner_id),
-                )
-                if await cursor.fetchone():
-                    pending_ids.append(msg_id)
+            placeholders = ",".join("?" for _ in unique_ids)
+            cursor = await conn.execute(
+                "SELECT source_msg_id FROM message_sync_receipts WHERE source_channel_id=? "
+                f"AND target_channel_id=? AND owner_user_id=? AND source_msg_id IN ({placeholders})",
+                (source_channel_id, target_channel_id, owner_id, *unique_ids),
+            )
+            existing = {r[0] for r in await cursor.fetchall()}
+            pending_ids = [mid for mid in unique_ids if mid in existing]
             if pending_ids:
                 raise MessageDeliveryPendingError(source_channel_id, target_channel_id, pending_ids)
+        for mid in unique_ids:
+            invalidate(source_channel_id, target_channel_id, owner_id, mid)
         await conn.executemany(
             "INSERT INTO message_sync_receipts "
             "(source_channel_id, source_msg_id, target_channel_id, owner_user_id, status, reason) "
@@ -154,6 +165,7 @@ async def mark_message_delivery_unconfirmed(
         [(reason, source_channel_id, int(msg_id), target_channel_id, owner_id) for msg_id in msg_ids],
         commit=True,
     )
+    state.review_revision += 1
 
 
 async def release_message_delivery(

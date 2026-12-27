@@ -6,7 +6,8 @@ from fastapi import Request
 from fastapi.responses import Response
 from fastapi.responses import StreamingResponse
 import database as db
-from sync_worker.runtime import sync_state
+from storage import recovery, state
+from sync_worker.runtime.control import run
 from fastapi import APIRouter
 from web import runtime
 from web.routes.auth import get_user_auth_status
@@ -25,11 +26,27 @@ async def sse_stream(request: Request):
         if msg_logs:
             last_msg_id = msg_logs[0][0]
 
+        changed = asyncio.Event()
+        review_key, review_count, last_result = None, 0, None
+        run.listeners.add(changed)
         try:
             while not runtime.SHUTDOWN_EVENT.is_set():
+                changed.clear()
                 if await request.is_disconnected():
                     break
-                payload = {"status": sync_state, "app_info": runtime.app_info_cache}
+                status = run.snapshot()
+                # 在途消息也会临时写入收据。仅空闲时统计，普通心跳和正常发送复用上次数字。
+                if not status["is_syncing"] and status["mode"] not in {"PUBLIC", "DIALOG"}:
+                    key = (db.get_mapping_owner_id(-1), state.review_revision)
+                    result = status.get("result")
+                    # 后续任务可能补齐旧记录，异常中止也可能留下未确认的收据。
+                    finished = result is not None and result is not last_result
+                    if key != review_key or (finished and (review_count or result["status"] != "completed")):
+                        review_count = await recovery.review_count()
+                        review_key = key
+                    last_result = result
+                status["review_count"] = review_count
+                payload = {"status": status, "app_info": runtime.app_info_cache}
                 new_sys = await db.get_sys_logs_after(last_sys_id)
                 if new_sys:
                     last_sys_id = new_sys[-1][0]
@@ -47,9 +64,15 @@ async def sse_stream(request: Request):
 
                 payload["user_auth"] = await get_user_auth_status()
                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-                await asyncio.sleep(0 if len(new_sys) == 50 or len(new_msg) == 50 else 1)
+                if len(new_sys) < 50 and len(new_msg) < 50:
+                    try:
+                        await asyncio.wait_for(changed.wait(), 1)
+                    except asyncio.TimeoutError:
+                        pass
         except asyncio.CancelledError:
             pass
+        finally:
+            run.listeners.discard(changed)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 

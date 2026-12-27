@@ -119,6 +119,8 @@ async def _force_cleanup():
     SHUTDOWN_EVENT.set()
     sync_state["stop_requested"] = True
     await download_scheduler.stop()
+    from sync_worker.runtime.control import run
+    run.interrupt()
 
     if startup_task:
         try:

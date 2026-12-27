@@ -118,6 +118,60 @@ class HistoryDeliveryGuardTests(unittest.IsolatedAsyncioTestCase):
         for mid in (1, 2):
             self.assertIsNone(await database.get_message_delivery(10, mid, 20))
 
+    async def test_progress_visible_during_interval_before_next_send(self):
+        from sync_worker.runtime.control import run
+
+        for album in (None, 7):
+            with self.subTest(album=album):
+                items = self.messages()
+                for item in items:
+                    item.empty, item.media_group_id = False, album
+                app = SimpleNamespace(copy_message=AsyncMock(return_value=SimpleNamespace(id=901)),
+                                      send_media_group=AsyncMock(return_value=[SimpleNamespace(id=902), SimpleNamespace(id=903)]))
+                intervals = []
+
+                async def stop_in_interval(seconds):
+                    intervals.append((seconds, run.snapshot()["sent"]))
+                    history.sync_state["stop_requested"] = True
+
+                target = "-1002" if album else "-1003"
+                with patch.object(history.bot_engine, "pyro_user_app", app), \
+                     patch.object(history, "resolve_chat_id", AsyncMock(side_effect=lambda bot, ref: int(ref))), \
+                     patch.object(history, "_safe_get_messages", AsyncMock(return_value=items)), \
+                     patch.object(run, "interval", stop_in_interval):
+                    await history.process_master_sync("api", "user", "-1001", target, 5, 1, 2, "")
+                self.assertEqual(intervals, [(5, 2 if album else 1)])
+                self.assertEqual(app.copy_message.await_count + app.send_media_group.await_count, 1)
+                self.assertEqual(history.sync_state["result"]["status"], "stopped")
+
+    async def test_retry_fetches_only_confirmed_failures_and_skips_prior_success(self):
+        from storage import recovery
+        from web.routes.recovery import RetrySelection
+
+        app = SimpleNamespace(copy_message=AsyncMock(side_effect=[BadRequest("MEDIA_INVALID"), SimpleNamespace(id=902), SimpleNamespace(id=903)]))
+        async def fetch(app, source_id, msg_ids):
+            return [SimpleNamespace(id=i, text=None, caption=None, photo=SimpleNamespace(file_id="f"),
+                                    empty=False, media_group_id=None) for i in msg_ids]
+        with patch.object(history.bot_engine, "pyro_user_app", app), \
+             patch.object(history, "resolve_chat_id", AsyncMock(side_effect=lambda bot,ref: int(ref))), \
+             patch.object(history, "_safe_get_messages", AsyncMock(side_effect=fetch)) as reads:
+            args = ("api","user","-1001","-1002",.5,1,2,"")
+            history.sync_state["params"] = {"mode": "api", "delay": .5, "force_send": "1"}
+            await history.process_master_sync(*args)
+            self.assertEqual(history.sync_state["result"]["failed"], 1)
+            rows = await recovery.review_items()
+            self.assertEqual([r["id"] for r in rows], [1])
+            self.assertTrue(rows[0]["reason"])
+            self.assertEqual(rows[0]["params"], {"mode": "api", "delay": .5, "force_send": "0"})
+            self.assertEqual(history.sync_state["last_scope"], "-1001/-1002/0")
+            selection = RetrySelection(source=-1001,target=-1002,owner=0,ids=[1])
+            await history.process_master_sync(*args, retry=selection)
+            self.assertEqual(reads.await_args.kwargs["msg_ids"], [1])
+            self.assertEqual(await database.get_target_msg_id(-1001, 2, -1002), 902)
+            self.assertEqual(await database.get_target_msg_id(-1001, 1, -1002), 903)
+            self.assertEqual(await recovery.review_items(), [])
+            self.assertEqual(app.copy_message.await_count, 3)
+
     async def test_single_topics_keeps_receipt_and_second_run_does_not_send(self):
         app = SimpleNamespace(copy_message=AsyncMock(side_effect=TypeError("Messages.__init__ missing topics")))
         msg = self.messages()[0]
