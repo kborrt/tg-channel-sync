@@ -30,18 +30,43 @@
       this.downloadServerSettings = {...result.settings};
       if (!this.downloadsSettingsDirty) this.downloadsSettings = {...result.settings};
     },
+    isDownloadsPanelVisible() {
+      if (this.currentView !== "home" || this.setupStatus?.needs_setup) return false;
+      return this.isSinglePage || this.workspaceSection === "downloads";
+    },
+    syncDownloadsPolling() {
+      if (this.isDownloadsPanelVisible()) this.startDownloadsPolling();
+      else this.stopDownloadsPolling();
+    },
     startDownloadsPolling() {
-      this.stopDownloadsPolling();
-      this.downloadsTimer = setInterval(() => {
-        this.loadDownloads();
-        this.loadDownloadTasks();
-      }, Math.max(5, Number(this.downloadServerSettings?.poll_seconds || this.downloadsSettings?.poll_seconds || 30)) * 1000);
-      this.loadDownloads();
-      this.loadDownloadTasks();
+      if (typeof setTimeout !== "function" || typeof clearTimeout !== "function" || !this.isDownloadsPanelVisible()) {
+        this.stopDownloadsPolling();
+        return;
+      }
+      if (this.downloadsPollingActive) return;
+      this.downloadsPollingActive = true;
+      const tick = async () => {
+        if (!this.downloadsPollingActive || !this.isDownloadsPanelVisible()) {
+          this.stopDownloadsPolling();
+          return;
+        }
+        await Promise.all([
+          this.loadDownloads().catch(() => {}),
+          this.loadDownloadTasks().catch(() => {})
+        ]);
+        if (!this.downloadsPollingActive || !this.isDownloadsPanelVisible()) {
+          this.stopDownloadsPolling();
+          return;
+        }
+        const hasActive = Number(this.downloads?.stats?.downloading || 0) > 0;
+        this.downloadsTimer = setTimeout(tick, hasActive ? 1500 : 5000);
+      };
+      tick();
     },
     stopDownloadsPolling() {
+      this.downloadsPollingActive = false;
       if (this.downloadsTimer) {
-        clearInterval(this.downloadsTimer);
+        clearTimeout(this.downloadsTimer);
         this.downloadsTimer = null;
       }
     },
@@ -50,6 +75,7 @@
       await this.loadDownloadTasks();
     },
     resetDownloadsForAccountSwitch() {
+      this.stopDownloadsPolling();
       this.downloadsRequest++;
       this.downloadsTasksRequest++;
       this.downloads = {
@@ -63,6 +89,7 @@
       this.downloadItems = [];
       this.downloadTotal = 0;
       this.downloadPage = 1;
+      this.downloadsView = "queue";
       this.downloadsSettingsDirty = false;
     },
     toggleDownloadAdd() {
@@ -107,6 +134,9 @@
         max_bytes: item.max_bytes || "",
         save_caption: Boolean(item.save_caption)
       });
+      if (typeof document !== "undefined") {
+        this.$nextTick(() => document.getElementById("download-add-form")?.scrollIntoView({block: "nearest"}));
+      }
     },
     cancelDownloadEdit() {
       this.addingDownload = false;
@@ -215,13 +245,18 @@
     },
     async loadDownloadTasks(page) {
       const requested = Math.max(1, Number(page || this.downloadPage || 1));
-      this.downloadPage = requested;
       const request = this.downloadsTasksRequest = (this.downloadsTasksRequest || 0) + 1;
+      this.downloadPage = requested;
       const params = new URLSearchParams({view: this.downloadsView, page: String(requested), limit: "30"});
       this.downloadLoading = true;
       try {
         const result = api.ensureSuccess(await api.getJson("/api/downloads/tasks?" + params.toString(), {cache: "no-store"}), "加载下载任务失败");
         if (request !== this.downloadsTasksRequest) return;
+        const totalPages = Math.max(1, Math.ceil(Number(result.total || 0) / 30));
+        if (requested > totalPages) {
+          await this.loadDownloadTasks(totalPages);
+          return;
+        }
         this.downloadItems = result.items || [];
         this.downloadTotal = result.total || 0;
       } catch (error) {
@@ -246,7 +281,7 @@
         this.downloadsSettingsDirty = false;
         this.showToast(result.message || "下载设置已保存");
         await this.loadDownloads();
-        if (this.workspaceSection === "downloads") this.startDownloadsPolling();
+        this.syncDownloadsPolling();
       } catch (error) {
         this.handleApiError(error, "保存下载设置失败");
       } finally {

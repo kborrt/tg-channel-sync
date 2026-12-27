@@ -252,3 +252,60 @@ class DownloadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await scheduler._scan_subscription(self.client, readded)
         _, total_after = await database.list_download_tasks(555, view="records", limit=100)
         self.assertEqual(total_after, 4)
+
+    async def test_run_scheduler_concurrency_registers_callbacks_and_drains_queue(self):
+        await database.update_download_settings({"concurrency": 3, "min_free_gb": 0})
+        sub_id = await database.create_download_subscription(
+            555, -100777, title="并发测试", username="demo777",
+            options={"mode": "history", "folder": "并发测试"},
+            cursors={"history_cursor": 0, "history_done": 1, "live_cursor": 5},
+        )
+        for idx in range(1, 7):
+            self.client.messages[idx] = make_message(idx, b"x" * 2000, f"{idx}_file.mp4")
+            await database.save_download_scan(sub_id, {}, [{
+                "owner_user_id": 555, "chat_id": -100777, "message_id": idx, "media_index": 0,
+                "media_type": "document", "file_unique_id": f"uid-{idx}",
+                "file_name": f"{idx}_file.mp4", "file_path": f"并发测试/{idx}_file.mp4",
+                "caption_text": "", "size_bytes": 2000,
+            }])
+
+        real_sleep = asyncio.sleep
+        error_logs = []
+        orig_add_log = database.add_sys_log
+
+        async def capture_log(level, msg, *args, **kwargs):
+            if level == "ERROR":
+                error_logs.append(msg)
+            return await orig_add_log(level, msg, *args, **kwargs)
+
+        async def fast_sleep(seconds):
+            await real_sleep(min(0.01, seconds))
+
+        async def slow_stream(message, offset=0):
+            await real_sleep(0.02)
+            yield b"x" * 2000
+
+        self.client.stream_media = slow_stream
+        with patch("asyncio.sleep", side_effect=fast_sleep), patch.object(
+            database, "add_sys_log", side_effect=capture_log
+        ):
+            loop_task = asyncio.create_task(scheduler.run_scheduler())
+            for _ in range(300):
+                stats = (await database.get_download_stats(555))["stats"]
+                if stats["done"]["count"] == 6 and not scheduler.active_workers:
+                    break
+                await real_sleep(0.05)
+            scheduler.shutdown_event.set()
+            try:
+                await asyncio.wait_for(loop_task, timeout=5)
+            finally:
+                scheduler.shutdown_event.clear()
+                for worker in tuple(scheduler.active_workers):
+                    worker.cancel()
+                await asyncio.gather(*tuple(scheduler.active_workers), return_exceptions=True)
+                scheduler.active_workers.clear()
+
+        self.assertEqual(error_logs, [])
+        self.assertEqual(scheduler.active_workers, {})
+        stats = (await database.get_download_stats(555))["stats"]
+        self.assertEqual(stats["done"]["count"], 6)

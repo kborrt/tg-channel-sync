@@ -428,9 +428,9 @@ async def get_download_subscription_counts(owner_user_id: int) -> dict[int, dict
     )
     counts: dict[int, dict[str, int]] = {}
     for subscription_id, status, count in rows:
-        bucket = counts.setdefault(int(subscription_id), {"pending": 0, "done": 0, "failed": 0})
-        if status in {"pending", "downloading"}:
-            bucket["pending"] += int(count)
-        elif status in bucket:
+        bucket = counts.setdefault(
+            int(subscription_id), {"pending": 0, "downloading": 0, "done": 0, "failed": 0}
+        )
+        if status in {"pending", "downloading", "done", "failed"}:
             bucket[status] += int(count)
     return counts

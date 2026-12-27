@@ -116,6 +116,21 @@ async def run_scanner() -> None:
         await asyncio.sleep(interval)
 
 
+def _on_worker_done(worker: asyncio.Task) -> None:
+    active_workers.pop(worker, None)
+    if not worker.cancelled():
+        try:
+            worker.exception()
+        except Exception:
+            pass
+
+
+def _prune_finished_workers() -> None:
+    for worker in tuple(active_workers):
+        if worker.done():
+            _on_worker_done(worker)
+
+
 async def run_scheduler() -> None:
     global _storage_warning
     while not shutdown_event.is_set():
@@ -142,6 +157,7 @@ async def run_scheduler() -> None:
                 continue
             _storage_warning = ""
 
+            _prune_finished_workers()
             concurrency = int(settings["concurrency"])
             while len(active_workers) < concurrency and not shutdown_event.is_set():
                 task = await db.claim_download_task(current_owner)
@@ -153,7 +169,7 @@ async def run_scheduler() -> None:
                     _run_worker(task, settings), name=f"download-task-{task['id']}"
                 )
                 active_workers[worker] = int(task["subscription_id"])
-                worker.add_done_callback(active_workers.pop, None)
+                worker.add_done_callback(_on_worker_done)
             await asyncio.sleep(1)
         except asyncio.CancelledError:
             raise

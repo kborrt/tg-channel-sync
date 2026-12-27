@@ -39,6 +39,7 @@
       this.loadSyncPresets();
       this.bootstrapReady = true;
       if (this.currentView === "home" && this.workspaceSection !== "history") this.selectWorkspace(this.workspaceSection);
+      else this.syncDownloadsPolling();
     },
     navButtonClass(view) {
       return this.currentView === view ? "nav-active" : "nav-idle";
@@ -56,6 +57,7 @@
       this.currentView = view;
       this.$nextTick(() => {
         if (view === "home" && this.isSinglePage && !this.workspaceLogsOpened) this.scrollLogsToBottom();
+        this.syncDownloadsPolling();
       });
     },
     selectWorkspace(section, locate = false) {
@@ -75,8 +77,7 @@
           this.workspaceLogsOpened = true;
           this.scrollLogsToBottom();
         }
-        if (section === "downloads") this.startDownloadsPolling();
-        else this.stopDownloadsPolling();
+        this.syncDownloadsPolling();
       });
     },
     showToast(msg, type = "info") {

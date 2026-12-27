@@ -576,6 +576,7 @@ window.TgcsLocales.en = Object.assign(window.TgcsLocales.en, {
   "上一页": "Previous page",
   "下一页": "Next page",
   "待处理 {count}": "{count} waiting",
+  "下载中 {count}": "{count} downloading",
   "已完成 {count}": "{count} completed",
   "失败 {count}": "{count} failed",
   "下载设置": "Download settings",

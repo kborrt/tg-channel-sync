@@ -131,19 +131,27 @@ for (const file of ['static/ui-components.js', 'static/help-hint.js', 'static/co
   assert.equal(state.downloadItems.length, 0);
   assert.equal(state.downloadTotal, 0);
   let intervalFn = null;
-  context.setInterval = (fn, delay) => {intervalFn = fn; state.intervalDelay = delay; return 31;};
-  context.clearInterval = () => {};
-  await state.startDownloadsPolling();
+  context.setTimeout = (fn, delay) => {intervalFn = fn; state.intervalDelay = delay; return 31;};
+  context.clearTimeout = (id) => {state.clearedTimer = id;};
+  context.window.TgcsApi.getJson = async url => {urls.push(url); return url.includes('/tasks') ? {status: 'success', items: [], total: 0} : {status: 'success', authorized: true, subscriptions: [], stats: {downloading: state.downloads.stats.downloading}, active: [], settings: {poll_seconds: 7}, warning: ''};};
+  Object.assign(state, {currentView: 'home', isSinglePage: true, setupStatus: {needs_setup: false}, downloads: {stats: {downloading: 0}}});
+  state.startDownloadsPolling();
+  await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(state.downloadsTimer, 31);
-  assert.equal(state.intervalDelay, 7000);
-  state.downloadsSettings = {...state.downloadsSettings, poll_seconds: 120};
+  assert.equal(state.intervalDelay, 5000, 'idle polling uses a short UI refresh interval, not Telegram poll_seconds');
   state.stopDownloadsPolling();
-  await state.startDownloadsPolling();
-  assert.equal(state.intervalDelay, 7000, 'polling must use the saved server interval until settings are saved');
+  assert.equal(state.downloadsTimer, null);
+  assert.equal(state.clearedTimer, 31);
+  state.downloads.stats.downloading = 1;
+  state.startDownloadsPolling();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(state.intervalDelay, 1500, 'active downloads refresh progress quickly');
   urls = [];
-  intervalFn();
+  const pendingTick = intervalFn();
+  await pendingTick;
   assert.equal(urls.filter(url => url === '/api/downloads').length, 1);
   assert.equal(urls.filter(url => url.startsWith('/api/downloads/tasks?view=queue&page=1&limit=30')).length, 1);
+  state.stopDownloadsPolling();
 })().catch(error => {console.error(error); process.exitCode = 1;});
 ''')
 
@@ -168,7 +176,15 @@ for (const file of ['static/ui-components.js', 'static/help-hint.js', 'static/co
   const template = fs.readFileSync('static/components/downloads.js', 'utf8');
   assert.equal(template.includes('$route'), false);
   assert.ok(template.includes('download-error-row'));
+  assert.ok(root.components.DownloadsPanel.props.includes('downloadPage'), 'pagination page must come from a prop so child page and parent downloadPage stay in sync');
+  assert.ok(fs.readFileSync('static/index.html', 'utf8').includes(':download-page="downloadPage"'));
+  await state.selectDownloadView('records', 3);
+  assert.equal(state.downloadPage, 3, 'next page handler advances real parent downloadPage');
+  assert.equal(pagerPage(state), 3);
+  await state.selectDownloadView('records', 2);
+  assert.equal(pagerPage(state), 2, 'previous page handler moves back and enables prev button');
 })().catch(error => {console.error(error); process.exitCode = 1;});
+function pagerPage(st) { return root.components.DownloadsPanel.computed.page.call(st); }
 ''')
 
     def test_saved_download_settings_do_not_overwrite_unsaved_draft(self):

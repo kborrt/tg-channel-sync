@@ -78,7 +78,10 @@ async def get_downloads():
     rows = await db.list_download_subscriptions(current_owner)
     counts = await db.get_download_subscription_counts(current_owner)
     subscriptions = [
-        _serialize_subscription(row, counts.get(int(row["id"]), {})) for row in rows
+        _serialize_subscription(
+            row, counts.get(int(row["id"]), {"pending": 0, "downloading": 0, "done": 0, "failed": 0})
+        )
+        for row in rows
     ]
     download_stats = await db.get_download_stats(current_owner)
     settings = await db.get_download_settings()
@@ -219,7 +222,9 @@ async def get_tasks(
         item["subscription_folder"] = str(options.get("folder") or subscription.get("title") or "")
         item["file_name"] = Path(item["file_path"]).name
         if item["status"] == "downloading" and int(item["id"]) in scheduler.live_progress:
-            item["downloaded_bytes"] = int(scheduler.live_progress[int(item["id"])]["downloaded_bytes"])
+            progress = scheduler.live_progress[int(item["id"])]
+            item["downloaded_bytes"] = int(progress["downloaded_bytes"])
+            item["speed_bps"] = float(progress.get("speed_bps", 0.0))
     return {"status": "success", "items": items, "total": total}
 
 
