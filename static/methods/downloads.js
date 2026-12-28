@@ -89,6 +89,14 @@
       this.downloadItems = [];
       this.downloadTotal = 0;
       this.downloadPage = 1;
+      this.downloadJumpPage = "1";
+      this.downloadQuery = "";
+      this.downloadDateFrom = "";
+      this.downloadDateTo = "";
+      this.downloadSearchDraft = "";
+      this.downloadDateFromDraft = "";
+      this.downloadDateToDraft = "";
+      this.downloadHighlightId = null;
       this.downloadsView = "queue";
       this.downloadsSettingsDirty = false;
     },
@@ -234,13 +242,15 @@
       }
     },
     async selectDownloadView(view) {
-      if (arguments.length === 1 && this.downloadsView === view) return;
       if (arguments.length > 1) {
         this.downloadPage = Math.max(1, Number(arguments[1] || 1));
       } else {
+        if (this.downloadsView === view) return;
         this.downloadsView = view;
         this.downloadPage = 1;
+        this.downloadHighlightId = null;
       }
+      this.downloadJumpPage = String(this.downloadPage);
       await this.loadDownloadTasks();
     },
     async loadDownloadTasks(page) {
@@ -248,6 +258,9 @@
       const request = this.downloadsTasksRequest = (this.downloadsTasksRequest || 0) + 1;
       this.downloadPage = requested;
       const params = new URLSearchParams({view: this.downloadsView, page: String(requested), limit: "30"});
+      if (this.downloadQuery) params.set("q", this.downloadQuery);
+      if (this.downloadDateFrom) params.set("date_from", this.downloadDateFrom);
+      if (this.downloadDateTo) params.set("date_to", this.downloadDateTo);
       this.downloadLoading = true;
       try {
         const result = api.ensureSuccess(await api.getJson("/api/downloads/tasks?" + params.toString(), {cache: "no-store"}), "加载下载任务失败");
@@ -259,10 +272,94 @@
         }
         this.downloadItems = result.items || [];
         this.downloadTotal = result.total || 0;
+        if (arguments.length >= 1) this.downloadJumpPage = String(this.downloadPage);
       } catch (error) {
         if (request === this.downloadsTasksRequest) this.handleApiError(error, "加载下载任务失败");
       } finally {
         if (request === this.downloadsTasksRequest) this.downloadLoading = false;
+      }
+    },
+    async applyDownloadSearch() {
+      this.downloadQuery = String(this.downloadSearchDraft || "").trim();
+      this.downloadDateFrom = String(this.downloadDateFromDraft || "").trim();
+      this.downloadDateTo = String(this.downloadDateToDraft || "").trim();
+      if (this.downloadDateFrom && this.downloadDateTo && this.downloadDateFrom > this.downloadDateTo) {
+        this.showToast("开始日期不能晚于结束日期", "error");
+        return;
+      }
+      this.downloadPage = 1;
+      this.downloadJumpPage = "1";
+      this.downloadHighlightId = null;
+      await this.loadDownloadTasks(1);
+    },
+    async resetDownloadSearch() {
+      this.downloadSearchDraft = "";
+      this.downloadDateFromDraft = "";
+      this.downloadDateToDraft = "";
+      this.downloadQuery = "";
+      this.downloadDateFrom = "";
+      this.downloadDateTo = "";
+      this.downloadHighlightId = null;
+      await this.loadDownloadTasks(1);
+    },
+    async jumpDownloadPage() {
+      const raw = String(this.downloadJumpPage ?? "").trim();
+      const target = Number(raw);
+      const totalPages = Math.max(1, Math.ceil((this.downloadTotal || 0) / 30));
+      if (!raw || !Number.isInteger(target) || target < 1 || target > totalPages) {
+        this.showToast(`请输入 1 到 ${totalPages} 之间的页码`, "error");
+        this.downloadJumpPage = String(this.downloadPage);
+        return;
+      }
+      await this.loadDownloadTasks(target);
+    },
+    async focusDownloadRecord() {
+      const query = String(this.downloadSearchDraft || "").trim();
+      const dateFrom = String(this.downloadDateFromDraft || "").trim();
+      const dateTo = String(this.downloadDateToDraft || "").trim();
+      if (!query && !dateFrom && !dateTo) {
+        this.showToast("请先输入文件名、标签或时间范围", "error");
+        return;
+      }
+      if (dateFrom && dateTo && dateFrom > dateTo) {
+        this.showToast("开始日期不能晚于结束日期", "error");
+        return;
+      }
+      this.downloadQuery = query;
+      this.downloadDateFrom = dateFrom;
+      this.downloadDateTo = dateTo;
+      const firstParams = new URLSearchParams({
+        view: this.downloadsView, page: "1", limit: "1",
+      });
+      if (query) firstParams.set("q", query);
+      if (dateFrom) firstParams.set("date_from", dateFrom);
+      if (dateTo) firstParams.set("date_to", dateTo);
+      try {
+        const first = api.ensureSuccess(await api.getJson("/api/downloads/tasks?" + firstParams.toString(), {cache: "no-store"}), "查找记录失败");
+        if (!first.items || !first.items.length) {
+          this.showToast("没有匹配的记录");
+          return;
+        }
+        const targetId = first.items[0].id;
+        const params = new URLSearchParams({
+          view: this.downloadsView, page: "1", limit: "30", focus_id: String(targetId),
+        });
+        if (query) params.set("q", query);
+        if (dateFrom) params.set("date_from", dateFrom);
+        if (dateTo) params.set("date_to", dateTo);
+        const result = api.ensureSuccess(await api.getJson("/api/downloads/tasks?" + params.toString(), {cache: "no-store"}), "定位记录失败");
+        this.downloadItems = result.items || [];
+        this.downloadTotal = result.total || 0;
+        this.downloadPage = result.focus_page || 1;
+        this.downloadJumpPage = String(this.downloadPage);
+        this.downloadHighlightId = targetId;
+        if (typeof document !== "undefined") {
+          this.$nextTick(() => {
+            document.getElementById("download-task-row-" + targetId)?.scrollIntoView({block: "center", behavior: "smooth"});
+          });
+        }
+      } catch (error) {
+        this.handleApiError(error, "定位记录失败");
       }
     },
     async saveDownloadSettings() {

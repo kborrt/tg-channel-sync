@@ -186,8 +186,17 @@ async def run_scheduler() -> None:
             _storage_warning = ""
 
             _prune_finished_workers()
-            from sync_worker.downloads.migration import needs_migration
-            if await needs_migration(current_owner) or await history_index_pending(current_owner):
+            from sync_worker.downloads.migration import migrate_owner, needs_migration
+            if await needs_migration(current_owner):
+                client = _ready_client()
+                if client is not None:
+                    try:
+                        await migrate_owner(client, current_owner)
+                    except Exception as exc:
+                        await db.add_sys_log("ERROR", f"本地下载迁移异常: {exc}")
+                await asyncio.sleep(1)
+                continue
+            if await history_index_pending(current_owner):
                 await asyncio.sleep(1)
                 continue
             concurrency = int(settings["concurrency"])

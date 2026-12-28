@@ -75,7 +75,7 @@ class DownloadLayoutTests(DownloadIntegrationTests):
         self.assertEqual(updated["downloaded_bytes"], 1024)
         self.assertEqual(new.parent.name, "#电影 影片名称")
         self.assertTrue(new.with_name(f".{task_id}_{new.name}.part").exists())
-        self.assertEqual(new.with_suffix(".txt").read_text(encoding="utf-8"), "caption")
+        self.assertIn("caption", new.with_suffix(".txt").read_text(encoding="utf-8"))
         self.assertFalse(part.exists())
         await migration.migrate_owner(self.client, 555)
         self.assertEqual((await database.get_download_task(task_id))["file_path"], updated["file_path"])
@@ -180,7 +180,7 @@ class DownloadLayoutTests(DownloadIntegrationTests):
             "size_bytes": 2000,
         }
         await database.save_download_scan(subscription, {}, [t0, t1])
-        rows, _ = await database.list_download_tasks(555, view="records")
+        rows, _ = await database.list_download_tasks(555, view="all")
         for r in rows:
             old = self.download_root / r["file_path"]
             old.parent.mkdir(parents=True, exist_ok=True)
@@ -190,7 +190,7 @@ class DownloadLayoutTests(DownloadIntegrationTests):
         old0 = self.download_root / t0["file_path"]
         old0.with_suffix(".txt").write_text("说明", encoding="utf-8")
         await migration.migrate_owner(self.client, 555)
-        updated, _ = await database.list_download_tasks(555, view="records")
+        updated, _ = await database.list_download_tasks(555, view="all")
         names = [Path(r["file_path"]).name for r in updated]
         self.assertEqual(names, ["12_a.jpg", "12_4.txt"])
         self.assertTrue((self.download_root / updated[0]["file_path"]).is_file())
@@ -236,7 +236,7 @@ class DownloadLayoutTests(DownloadIntegrationTests):
         self.client.get_messages = get_messages_ok
         self.assertTrue(await migration.needs_migration(555))
         await migration.migrate_owner(self.client, 555)
-        rows, _ = await database.list_download_tasks(555, view="records")
+        rows, _ = await database.list_download_tasks(555, view="all")
         gone = next(r for r in rows if r["message_id"] == 22)
         self.assertIn("消息_22", gone["file_path"])
         self.assertFalse(await migration.needs_migration(555))

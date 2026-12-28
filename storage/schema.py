@@ -231,9 +231,26 @@ async def _ensure_download_tables(conn: aiosqlite.Connection) -> None:
     for name, definition in (("published_at", "REAL NOT NULL DEFAULT 0"), ("layout_version", "INTEGER NOT NULL DEFAULT 0")):
         if name not in columns:
             await conn.execute(f"ALTER TABLE download_tasks ADD COLUMN {name} {definition}")
+    for name, definition in (
+        ("group_key", "TEXT NOT NULL DEFAULT ''"),
+        ("group_published_at", "REAL NOT NULL DEFAULT 0"),
+        ("group_checked", "INTEGER NOT NULL DEFAULT 0"),
+        ("media_group_id", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if name not in columns:
+            await conn.execute(f"ALTER TABLE download_tasks ADD COLUMN {name} {definition}")
+    await conn.execute("CREATE TABLE IF NOT EXISTS download_group_dirs ("
+                       "owner_user_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, group_key TEXT NOT NULL, "
+                       "directory TEXT NOT NULL, PRIMARY KEY(owner_user_id,chat_id,group_key))")
     await conn.execute("CREATE TABLE IF NOT EXISTS download_message_dirs ("
                        "owner_user_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, "
                        "directory TEXT NOT NULL UNIQUE, PRIMARY KEY(owner_user_id,chat_id,message_id))")
+    dir_columns = {row[1] for row in await (await conn.execute("PRAGMA table_info(download_message_dirs)")).fetchall()}
+    if "group_key" not in dir_columns:
+        await conn.execute("ALTER TABLE download_message_dirs ADD COLUMN group_key TEXT NOT NULL DEFAULT ''")
+        await conn.execute("UPDATE download_message_dirs SET group_key='m:' || CAST(message_id AS TEXT) WHERE group_key=''")
+    await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS download_dir_group ON download_message_dirs "
+                       "(owner_user_id, chat_id, group_key)")
     await conn.execute("CREATE TABLE IF NOT EXISTS download_migrations ("
                        "task_id INTEGER PRIMARY KEY, old_path TEXT NOT NULL, new_path TEXT NOT NULL, "
                        "published_at REAL NOT NULL, note TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'pending')")

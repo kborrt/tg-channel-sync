@@ -5,8 +5,14 @@ import time
 import uuid
 from typing import Any
 from pathlib import Path
+from datetime import datetime
 
 from .connection import _execute, _fetchall, _fetchone, _run_in_db
+
+
+def task_group_key(chat_id: int, message_id: int, media_group_id: Any = None) -> str:
+    value = str(media_group_id or "").strip()
+    return f"g:{value}" if value else f"m:{int(message_id)}"
 
 
 SUBSCRIPTION_COLUMNS = (
@@ -16,7 +22,8 @@ SUBSCRIPTION_COLUMNS = (
 TASK_COLUMNS = (
     "id, subscription_id, owner_user_id, chat_id, message_id, media_index, media_type, "
     "file_unique_id, file_name, file_path, caption_text, size_bytes, downloaded_bytes, "
-    "publish_hash, priority, status, attempts, retry_at, error, updated_at, published_at, layout_version"
+    "publish_hash, priority, status, attempts, retry_at, error, updated_at, published_at, layout_version, "
+    "group_key, group_published_at, group_checked, media_group_id"
 )
 SUBSCRIPTION_KEYS = (
     "id", "owner_user_id", "chat_id", "title", "username", "options", "enabled", "deleted",
@@ -26,6 +33,7 @@ TASK_KEYS = (
     "id", "subscription_id", "owner_user_id", "chat_id", "message_id", "media_index", "media_type",
     "file_unique_id", "file_name", "file_path", "caption_text", "size_bytes", "downloaded_bytes",
     "publish_hash", "priority", "status", "attempts", "retry_at", "error", "updated_at", "published_at", "layout_version",
+    "group_key", "group_published_at", "group_checked", "media_group_id",
 )
 CURSOR_COLUMNS = ("history_cursor", "history_done", "live_cursor")
 
@@ -33,16 +41,36 @@ CURSOR_COLUMNS = ("history_cursor", "history_done", "live_cursor")
 async def resolve_message_directory(connection, task: dict[str, Any]) -> str:
     from sync_worker.downloads.files import ensure_download_dir, sanitize_name, _safe_target, MAX_NAME_BYTES
 
-    identity = (int(task["owner_user_id"]), int(task["chat_id"]), int(task["message_id"]))
+    owner_id = int(task["owner_user_id"])
+    chat_id = int(task["chat_id"])
+    message_id = int(task["message_id"])
+    group_key = str(task.get("group_key") or "") or task_group_key(chat_id, message_id)
     row = await (await connection.execute(
-        "SELECT directory FROM download_message_dirs WHERE owner_user_id=? AND chat_id=? AND message_id=?", identity,
+        "SELECT directory FROM download_group_dirs WHERE owner_user_id=? AND chat_id=? AND group_key=?",
+        (owner_id, chat_id, group_key),
     )).fetchone()
     root = ensure_download_dir()
     if row:
         _safe_target(root, row[0])
         return row[0]
+
+    legacy_directory = task.get("legacy_directory")
+    if legacy_directory:
+        safe_dir = _safe_target(root, legacy_directory)
+        if safe_dir.is_dir() and not safe_dir.is_symlink():
+            claimed = await (await connection.execute(
+                "SELECT 1 FROM download_group_dirs WHERE owner_user_id=? AND chat_id=? AND directory=?",
+                (owner_id, chat_id, legacy_directory),
+            )).fetchone()
+            if not claimed:
+                await connection.execute(
+                    "INSERT OR IGNORE INTO download_group_dirs(owner_user_id,chat_id,group_key,directory) VALUES (?,?,?,?)",
+                    (owner_id, chat_id, group_key, legacy_directory),
+                )
+                return legacy_directory
+
     parent = Path(task["file_path"]).parent.as_posix()
-    base = sanitize_name(task.get("message_folder", ""), f"消息_{identity[2]}")
+    base = sanitize_name(task.get("message_folder", ""), f"消息_{message_id}")
     suffix = ""
     while True:
         prefix = base
@@ -51,17 +79,20 @@ async def resolve_message_directory(connection, task: dict[str, Any]) -> str:
         directory = f"{parent}/{prefix}{suffix}"
         target = _safe_target(root, directory)
         occupied = await (await connection.execute(
-            "SELECT 1 FROM download_message_dirs WHERE directory=?", (directory,),
+            "SELECT 1 FROM download_group_dirs WHERE directory=?", (directory,),
         )).fetchone()
         if not occupied and not target.exists():
             try:
                 target.mkdir(parents=True, exist_ok=False)
             except FileExistsError:
-                suffix = f"_{identity[2]}" if not suffix else f"_{identity[2]}_{uuid.uuid4().hex[:8]}"
+                suffix = f"_{message_id}" if not suffix else f"_{message_id}_{uuid.uuid4().hex[:8]}"
                 continue
-            await connection.execute("INSERT INTO download_message_dirs VALUES (?,?,?,?)", (*identity, directory))
+            await connection.execute(
+                "INSERT INTO download_group_dirs(owner_user_id,chat_id,group_key,directory) VALUES (?,?,?,?)",
+                (owner_id, chat_id, group_key, directory),
+            )
             return directory
-        suffix = f"_{identity[2]}" if not suffix else f"_{identity[2]}_{uuid.uuid4().hex[:8]}"
+        suffix = f"_{message_id}" if not suffix else f"_{message_id}_{uuid.uuid4().hex[:8]}"
 
 
 def _row_to_subscription(row) -> dict[str, Any]:
@@ -73,7 +104,18 @@ def _row_to_subscription(row) -> dict[str, Any]:
 
 
 def _row_to_task(row) -> dict[str, Any]:
-    return dict(zip(TASK_KEYS, row))
+    task = dict(zip(TASK_KEYS, row))
+    if not task.get("group_key"):
+        task["group_key"] = task_group_key(task["chat_id"], task["message_id"])
+    if not task.get("group_published_at"):
+        task["group_published_at"] = float(task.get("published_at") or 0)
+    return task
+
+
+def format_published_time(timestamp: float) -> str:
+    if not timestamp:
+        return "—"
+    return datetime.fromtimestamp(float(timestamp)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 async def create_download_subscription(
@@ -214,8 +256,21 @@ async def save_download_scan(
                 (int(task["owner_user_id"]), int(task["chat_id"]), int(task["message_id"]), int(task.get("media_index", 0))),
             )).fetchone()
             if existing:
+                mgid = str(task.get("media_group_id") or "")
+                if mgid and task.get("group_key"):
+                    await connection.execute(
+                        "UPDATE download_tasks SET media_group_id=?, group_key=?, "
+                        "group_published_at=COALESCE(NULLIF(?,0),group_published_at) WHERE id=?",
+                        (mgid, str(task["group_key"]), float(task.get("group_published_at") or 0), int(existing[0])),
+                    )
                 continue
             assigned_path = str(task["file_path"])
+            group_key = str(task.get("group_key") or "") or task_group_key(
+                int(task["chat_id"]), int(task["message_id"]), task.get("media_group_id")
+            )
+            group_published_at = float(task.get("group_published_at") or task.get("published_at") or time.time())
+            task = {**task, "group_key": group_key}
+            group_checked = 1
             if "message_folder" in task:
                 directory = await resolve_message_directory(connection, task)
                 assigned_path = f"{directory}/{Path(assigned_path).name}"
@@ -244,8 +299,9 @@ async def save_download_scan(
             await connection.execute(
                 "INSERT OR IGNORE INTO download_tasks "
                 "(subscription_id, owner_user_id, chat_id, message_id, media_index, media_type, "
-                "file_unique_id, file_name, file_path, caption_text, size_bytes, priority, status, error, published_at, layout_version) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                "file_unique_id, file_name, file_path, caption_text, size_bytes, priority, status, error, published_at, layout_version, "
+                "group_key, group_published_at, group_checked, media_group_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
                 (
                     int(subscription_id), int(task["owner_user_id"]), int(task["chat_id"]),
                     int(task["message_id"]), int(task.get("media_index", 0)), str(task["media_type"]),
@@ -254,17 +310,51 @@ async def save_download_scan(
                     1 if task.get("live") else 0, str(task.get("status") or "pending"),
                     str(task.get("error") or ""),
                     float(task.get("published_at") or time.time()),
+                    group_key,
+                    group_published_at,
+                    group_checked,
+                    str(task.get("media_group_id") or ""),
                 ),
+            )
+            await connection.execute(
+                "UPDATE download_tasks SET group_key=COALESCE(NULLIF(group_key,''),?), "
+                "group_published_at=CASE WHEN group_published_at=0 THEN ? ELSE group_published_at END "
+                "WHERE owner_user_id=? AND chat_id=? AND message_id=? AND media_index=?",
+                (group_key, group_published_at, int(task["owner_user_id"]), int(task["chat_id"]),
+                 int(task["message_id"]), int(task.get("media_index", 0))),
             )
 
     await _run_in_db(action, commit=True)
+
+
+async def update_download_task_group(
+    task_id: int,
+    *,
+    owner_user_id: int,
+    group_key: str,
+    group_published_at: float,
+    file_path: str,
+    caption_text: str | None = None,
+) -> None:
+    assignments = "group_key=?, group_published_at=?, file_path=?, file_name=?"
+    values: list[Any] = [
+        group_key, float(group_published_at), str(file_path), Path(file_path).name,
+    ]
+    if caption_text is not None:
+        assignments += ", caption_text=?"
+        values.append(str(caption_text))
+    values.extend((int(task_id), int(owner_user_id)))
+    await _execute(
+        f"UPDATE download_tasks SET {assignments} WHERE id=? AND owner_user_id=?",
+        tuple(values), commit=True,
+    )
 
 
 async def claim_download_task(owner_user_id: int, *, require_prepared: bool = False) -> dict[str, Any] | None:
     async def action(connection):
         if require_prepared:
             unprepared = await (await connection.execute(
-                "SELECT 1 FROM download_tasks WHERE owner_user_id=? AND layout_version=0 "
+                "SELECT 1 FROM download_tasks WHERE owner_user_id=? AND (layout_version=0 OR (group_key LIKE 'm:%' AND media_group_id<>'')) "
                 "UNION ALL SELECT 1 FROM download_subscriptions WHERE owner_user_id=? AND enabled=1 "
                 "AND deleted=0 AND history_done=0 AND json_extract(options,'$.mode') IN ('history','both') LIMIT 1",
                 (owner_user_id, owner_user_id),
@@ -315,27 +405,175 @@ async def list_download_tasks(
     subscription_id: int | None = None,
     limit: int = 30,
     offset: int = 0,
+    q: str = "",
+    date_from_ts: float | None = None,
+    date_to_ts: float | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     status_clause = {
         "queue": " AND status IN ('pending','downloading')",
-        "records": "",
+        "records": " AND status = 'done'",
         "failed": " AND status = 'failed'",
     }.get(view, "")
     subscription_clause = " AND subscription_id = ?" if subscription_id is not None else ""
     parameters: list[Any] = [int(owner_user_id)]
     if subscription_id is not None:
         parameters.append(int(subscription_id))
+    filter_clauses = ""
+    filter_params: list[Any] = []
+    keyword = str(q or "").strip()
+    if keyword:
+        like = f"%{keyword}%"
+        filter_clauses += " AND (file_name LIKE ? OR file_path LIKE ? OR caption_text LIKE ?)"
+        filter_params.extend((like, like, like))
+    if date_from_ts is not None:
+        filter_clauses += " AND COALESCE(NULLIF(group_published_at,0), published_at) >= ?"
+        filter_params.append(float(date_from_ts))
+    if date_to_ts is not None:
+        filter_clauses += " AND COALESCE(NULLIF(group_published_at,0), published_at) <= ?"
+        filter_params.append(float(date_to_ts))
+
+    where_sql = f"WHERE owner_user_id = ?{status_clause}{subscription_clause}{filter_clauses}"
+    all_params = [*parameters, *filter_params]
+    order_sql = "ORDER BY COALESCE(NULLIF(group_published_at,0), published_at), chat_id, message_id, media_index, id"
+    safe_limit = max(1, int(limit))
+    safe_offset = max(0, int(offset))
     rows = await _fetchall(
-        f"SELECT {TASK_COLUMNS} FROM download_tasks "
-        f"WHERE owner_user_id = ?{status_clause}{subscription_clause} "
-        "ORDER BY published_at, chat_id, message_id, media_index, id LIMIT ? OFFSET ?",
-        tuple(parameters + [max(1, int(limit)), max(0, int(offset))]),
+        f"SELECT {TASK_COLUMNS} FROM download_tasks {where_sql} {order_sql} LIMIT ? OFFSET ?",
+        tuple([*all_params, safe_limit, safe_offset]),
     )
     count_row = await _fetchone(
-        f"SELECT COUNT(*) FROM download_tasks WHERE owner_user_id = ?{status_clause}{subscription_clause}",
-        tuple(parameters),
+        f"SELECT COUNT(*) FROM download_tasks {where_sql}",
+        tuple(all_params),
     )
     return [_row_to_task(row) for row in rows], int(count_row[0] if count_row else 0)
+
+
+async def download_task_focus_page(
+    owner_user_id: int,
+    *,
+    view: str,
+    focus_id: int,
+    subscription_id: int | None = None,
+    limit: int = 30,
+    q: str = "",
+    date_from_ts: float | None = None,
+    date_to_ts: float | None = None,
+) -> tuple[int | None, list[dict[str, Any]]]:
+    """返回任务所在页码，并直接返回该页的任务列表。"""
+    safe_limit = max(1, int(limit))
+    status_map = {
+        "queue": (" AND status IN ('pending','downloading')", {"pending", "downloading"}),
+        "records": (" AND status = 'done'", {"done"}),
+        "failed": (" AND status = 'failed'", {"failed"}),
+    }
+    status_sql, allowed = status_map.get(view, ("", {"pending", "downloading", "done", "failed"}))
+    target = await get_download_task(int(focus_id), owner_user_id=owner_user_id)
+    if target is None or target["status"] not in allowed:
+        return None, []
+    sub_sql = " AND subscription_id = ?" if subscription_id is not None else ""
+    base_params: list[Any] = [int(owner_user_id)]
+    if subscription_id is not None:
+        base_params.append(int(subscription_id))
+        if int(target["subscription_id"]) != int(subscription_id):
+            return None, []
+    filter_sql = ""
+    filter_params: list[Any] = []
+    keyword = str(q or "").strip()
+    if keyword:
+        like = f"%{keyword}%"
+        filter_sql += " AND (file_name LIKE ? OR file_path LIKE ? OR caption_text LIKE ?)"
+        filter_params.extend((like, like, like))
+    if date_from_ts is not None:
+        filter_sql += " AND COALESCE(NULLIF(group_published_at,0), published_at) >= ?"
+        filter_params.append(float(date_from_ts))
+    if date_to_ts is not None:
+        filter_sql += " AND COALESCE(NULLIF(group_published_at,0), published_at) <= ?"
+        filter_params.append(float(date_to_ts))
+
+    where_sql = f"WHERE owner_user_id = ?{status_sql}{sub_sql}{filter_sql}"
+    params = [*base_params, *filter_params]
+    expr = "COALESCE(NULLIF(group_published_at,0), published_at)"
+    tts = float(target.get("group_published_at") or target.get("published_at") or 0)
+    row = await _fetchone(
+        f"SELECT COUNT(*) FROM download_tasks {where_sql} AND ("
+        f"{expr} < ? OR ({expr} = ? AND (chat_id < ? OR (chat_id = ? AND (message_id < ? OR ("
+        f"message_id = ? AND (media_index < ? OR (media_index = ? AND id < ?))))))))",
+        tuple([
+            *params, tts, tts, int(target["chat_id"]), int(target["chat_id"]),
+            int(target["message_id"]), int(target["message_id"]),
+            int(target["media_index"]), int(target["media_index"]), int(target["id"]),
+        ]),
+    )
+    position = int(row[0]) if row else None
+    if position is None:
+        return None, []
+    page_no = (position // safe_limit) + 1
+    rows = await _fetchall(
+        f"SELECT {TASK_COLUMNS} FROM download_tasks {where_sql} "
+        f"ORDER BY {expr}, chat_id, message_id, media_index, id LIMIT ? OFFSET ?",
+        tuple([*params, safe_limit, (page_no - 1) * safe_limit]),
+    )
+    return page_no, [_row_to_task(r) for r in rows]
+
+
+async def download_task_position(
+    owner_user_id: int, view: str, focus_id: int, subscription_id: int | None, all_params: list[Any]
+) -> int | None:
+    target = await get_download_task(int(focus_id), owner_user_id=owner_user_id)
+    if target is None:
+        return None
+    allowed = {
+        "queue": {"pending", "downloading"},
+        "records": {"done"},
+        "failed": {"failed"},
+    }.get(view, {"pending", "downloading", "done", "failed"})
+    if target["status"] not in allowed:
+        return None
+    if subscription_id is not None and int(target["subscription_id"]) != int(subscription_id):
+        return None
+    status_clause = {
+        "queue": " AND status IN ('pending','downloading')",
+        "records": " AND status = 'done'",
+        "failed": " AND status = 'failed'",
+    }.get(view, "")
+    subscription_clause = " AND subscription_id = ?" if subscription_id is not None else ""
+    base_where = f"WHERE owner_user_id = ?{status_clause}{subscription_clause}"
+    base_params = [int(owner_user_id)]
+    if subscription_id is not None:
+        base_params.append(int(subscription_id))
+    filter_clauses = ""
+    filter_params: list[Any] = []
+    for part in all_params[1 + (1 if subscription_id is not None else 0):]:
+        filter_params.append(part)
+    # 直接从 all_params 中提取过滤子句对应的参数长度（关键字 3 个、起止日期各 1 个）
+    expected = 0
+    tail = all_params[len(base_params):]
+    index = 0
+    if index < len(tail) and len(tail) >= 3 and tail[index] == tail[index + 2]:
+        filter_clauses += " AND (file_name LIKE ? OR file_path LIKE ? OR caption_text LIKE ?)"
+        filter_params.extend(tail[:3])
+        index += 3
+    if index < len(tail) and len(tail) - index in (1, 2):
+        filter_clauses += " AND COALESCE(NULLIF(group_published_at,0), published_at) >= ?"
+        filter_params.append(tail[index])
+        index += 1
+    if index < len(tail):
+        filter_clauses += " AND COALESCE(NULLIF(group_published_at,0), published_at) <= ?"
+        filter_params.append(tail[index])
+
+    tts = float(target.get("group_published_at") or target.get("published_at") or 0)
+    expr = "COALESCE(NULLIF(group_published_at,0), published_at)"
+    row = await _fetchone(
+        f"SELECT COUNT(*) FROM download_tasks {base_where}{filter_clauses} AND ("
+        f"{expr} < ? OR ({expr} = ? AND (chat_id < ? OR (chat_id = ? AND (message_id < ? OR ("
+        f"message_id = ? AND (media_index < ? OR (media_index = ? AND id < ?))))))))",
+        tuple([
+            *base_params, *filter_params, tts, tts, int(target["chat_id"]), int(target["chat_id"]),
+            int(target["message_id"]), int(target["message_id"]),
+            int(target["media_index"]), int(target["media_index"]), int(target["id"]),
+        ]),
+    )
+    return int(row[0]) if row else None
 
 
 async def _update_running_task(

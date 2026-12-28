@@ -209,7 +209,7 @@ class DownloadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         for row in await database.list_download_subscriptions(555):
             await scheduler._scan_subscription(self.client, row)
 
-        records, total = await database.list_download_tasks(555, view="records", limit=100)
+        records, total = await database.list_download_tasks(555, view="all", limit=100)
         self.assertEqual(total, 4)
         self.assertEqual({r["chat_id"] for r in records}, {555, 888, 909})
         self.assertTrue(all(
@@ -250,7 +250,7 @@ class DownloadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(readded["id"], dm_sub["id"])
         await scheduler._scan_subscription(self.client, readded)
-        _, total_after = await database.list_download_tasks(555, view="records", limit=100)
+        _, total_after = await database.list_download_tasks(555, view="all", limit=100)
         self.assertEqual(total_after, 4)
 
     async def test_run_scheduler_concurrency_registers_callbacks_and_drains_queue(self):

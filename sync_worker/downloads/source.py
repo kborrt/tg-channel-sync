@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 
 from services.sync_services import normalize_channel_username
 from sync_worker.downloads.files import sanitize_name
+from storage.downloads import task_group_key
 
 
 PUBLIC_LINK_RE = re.compile(
@@ -191,6 +193,27 @@ def message_folder(message: Any, message_id: int) -> str:
     return sanitize_name(" ".join([*tags, first_line]), f"消息_{message_id}")
 
 
+def folder_from_body(body: str, fallback_message_id: int) -> str:
+    tags = list(dict.fromkeys(re.findall(r"(?<!\w)#[\w]+", body or "")))
+    description = re.sub(r"(?<!\w)#[\w]+", "", body or "")
+    first_line = next((line.strip() for line in description.splitlines() if line.strip()), "")
+    return sanitize_name(" ".join([*tags, first_line]), f"消息_{fallback_message_id}")
+
+
+def _group_info_from_messages(group_messages: list[Any], fallback_id: int) -> dict[str, Any]:
+    ordered = sorted(group_messages, key=lambda item: int(getattr(item, "id", 0) or 0))
+    first = ordered[0] if ordered else None
+    first_id = int(getattr(first, "id", 0) or fallback_id)
+    body = next((_message_body(item) for item in ordered if _message_body(item)), "")
+    published = _message_date(first).timestamp() if first is not None else time.time()
+    return {
+        "group_key": "",
+        "folder": folder_from_body(body, first_id),
+        "group_published_at": published,
+        "body": body,
+    }
+
+
 def _caption_text(subscription: dict[str, Any], message: Any, message_id: int) -> str:
     if not subscription.get("save_caption", True):
         return ""
@@ -231,13 +254,20 @@ def _extension_allowed(extension: str, include: set[str], exclude: set[str]) -> 
     return not extension or extension not in exclude
 
 
-def _make_tasks(subscription: dict[str, Any], message: Any) -> list[dict[str, Any]]:
+def _make_tasks(
+    subscription: dict[str, Any], message: Any, group_info: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     message_id = int(getattr(message, "id", 0) or 0)
+    chat_id = int(subscription["chat_id"])
+    group_key = task_group_key(chat_id, message_id, getattr(message, "media_group_id", None))
     allowed_types = set(subscription.get("media_types") or [])
     include = {str(value).lower().lstrip(".") for value in subscription.get("include_extensions") or []}
     exclude = {str(value).lower().lstrip(".") for value in subscription.get("exclude_extensions") or []}
+    group_ts = float((group_info or {}).get("group_published_at") or _message_date(message).timestamp())
+    folder_name = str((group_info or {}).get("folder") or message_folder(message, message_id))
     published_at = _message_date(message)
-    relative_folder = f"{subscription['folder']}/{published_at.strftime('%Y-%m')}"
+    group_dt = datetime.fromtimestamp(group_ts).astimezone()
+    relative_folder = f"{subscription['folder']}/{group_dt.strftime('%Y-%m')}"
     tasks = []
     for media_index, media_type in enumerate(MEDIA_TYPE_ORDER):
         media = getattr(message, media_type, None)
@@ -255,8 +285,11 @@ def _make_tasks(subscription: dict[str, Any], message: Any) -> list[dict[str, An
             file_name = f"{file_name}.{extension}"
         size_bytes = int(getattr(media, "file_size", 0) or 0)
         tasks.append({
-            "published_at": published_at.timestamp(),
-            "message_folder": message_folder(message, message_id),
+            "published_at": group_ts,
+            "group_published_at": group_ts,
+            "group_key": group_key,
+            "media_group_id": str(getattr(message, "media_group_id", "") or ""),
+            "message_folder": folder_name,
             "message_id": message_id,
             "media_index": media_index,
             "media_type": media_type,
@@ -275,6 +308,44 @@ async def _load_page(client: Any, chat_id: int, offset_id: int) -> list[Any]:
     messages = [item async for item in client.get_chat_history(chat_id, offset_id=offset_id, limit=PAGE_SIZE)]
     messages.sort(key=lambda item: int(getattr(item, "id", 0) or 0), reverse=True)
     return messages
+
+
+_GROUP_CACHE: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
+
+
+async def _group_metadata(
+    client: Any, chat_id: int, group_messages: list[Any], sample_message: Any
+) -> dict[str, Any]:
+    group_key = task_group_key(chat_id, sample_message.id, getattr(sample_message, "media_group_id", None))
+    cached = _GROUP_CACHE.get((chat_id, group_key))
+    if cached and time.monotonic() - cached[0] < 1800 and _message_body_any(cached[1]):
+        return cached[1]
+
+    members = list(group_messages)
+    media_group_id = str(getattr(sample_message, "media_group_id", "") or "").strip()
+    if media_group_id and hasattr(client, "get_media_group"):
+        try:
+            fetched = await client.get_media_group(chat_id, int(sample_message.id))
+            if isinstance(fetched, list) and fetched:
+                merged = {int(m.id): m for m in members}
+                for item in fetched:
+                    if str(getattr(item, "media_group_id", "") or "") == media_group_id:
+                        merged[int(item.id)] = item
+                members = [merged[k] for k in sorted(merged)]
+        except Exception:
+            pass
+    info = _group_info_from_messages(members, int(sample_message.id))
+    info["group_key"] = group_key
+    if len(_GROUP_CACHE) > 1000:
+        oldest = sorted(_GROUP_CACHE.items(), key=lambda pair: pair[1][0])[:200]
+        for key, _ in oldest:
+            _GROUP_CACHE.pop(key, None)
+    _GROUP_CACHE[(chat_id, group_key)] = (time.monotonic(), info)
+    return info
+
+
+def _message_body_any(info: dict[str, Any]) -> bool:
+    return bool(str(info.get("body") or "").strip())
 
 
 def _in_chat(message: Any, chat_id: int) -> bool:
@@ -352,12 +423,19 @@ async def scan_page(
         _live_messages(client, subscription) if live else _history_messages(client, subscription)
     )
     tasks = []
-    for message in messages:
-        if (
-            getattr(message, "empty", False)
-            or getattr(message, "service", False)
-            or not _in_chat(message, int(subscription["chat_id"]))
-        ):
-            continue
-        tasks.extend(_make_tasks(subscription, message))
+    chat_id = int(subscription["chat_id"])
+    valid = [
+        m for m in messages
+        if not getattr(m, "empty", False) and not getattr(m, "service", False) and _in_chat(m, chat_id)
+    ]
+    by_group: dict[str, list[Any]] = {}
+    for message in valid:
+        key = task_group_key(chat_id, int(message.id), getattr(message, "media_group_id", None))
+        by_group.setdefault(key, []).append(message)
+
+    for group_messages in by_group.values():
+        sample = min(group_messages, key=lambda item: int(item.id))
+        group_info = await _group_metadata(client, chat_id, group_messages, sample)
+        for message in group_messages:
+            tasks.extend(_make_tasks(subscription, message, group_info))
     return tasks, cursors

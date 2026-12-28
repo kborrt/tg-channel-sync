@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -10,6 +11,16 @@ from pydantic import BaseModel, Field
 import database as db
 from sync_worker.downloads import scheduler
 from sync_worker.downloads.files import ensure_download_dir, sanitize_name
+
+
+def _parse_local_date(value: str, *, end_of_day: bool = False) -> float:
+    try:
+        parsed = datetime.strptime(value.strip(), "%Y-%m-%d")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="日期格式必须为 YYYY-MM-DD") from exc
+    if end_of_day:
+        parsed = parsed + timedelta(days=1) - timedelta(milliseconds=1)
+    return parsed.astimezone().timestamp()
 from sync_worker.downloads.source import (
     MEDIA_TYPES,
     SOURCE_TYPES,
@@ -203,17 +214,42 @@ async def get_tasks(
     page: int = 1,
     limit: int = 30,
     subscription_id: int | None = None,
+    q: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    focus_id: int | None = None,
 ):
+    if len(q or "") > 100:
+        raise HTTPException(status_code=400, detail="搜索关键字不能超过 100 个字符")
     current_owner = scheduler.owner_id()
     safe_limit = min(100, max(1, limit))
     safe_page = max(1, page)
-    items, total = await db.list_download_tasks(
-        current_owner,
-        view=view,
-        subscription_id=subscription_id,
-        limit=safe_limit,
-        offset=(safe_page - 1) * safe_limit,
-    )
+    from_ts = _parse_local_date(date_from) if date_from.strip() else None
+    to_ts = _parse_local_date(date_to, end_of_day=True) if date_to.strip() else None
+    if from_ts is not None and to_ts is not None and from_ts > to_ts:
+        raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")
+
+    focus_page = None
+    if focus_id is not None:
+        focus_page, items = await db.download_task_focus_page(
+            current_owner, view=view, focus_id=focus_id, subscription_id=subscription_id,
+            limit=safe_limit, q=q, date_from_ts=from_ts, date_to_ts=to_ts,
+        )
+        _, total = await db.list_download_tasks(
+            current_owner, view=view, subscription_id=subscription_id, limit=safe_limit, offset=0,
+            q=q, date_from_ts=from_ts, date_to_ts=to_ts,
+        )
+    else:
+        items, total = await db.list_download_tasks(
+            current_owner,
+            view=view,
+            subscription_id=subscription_id,
+            limit=safe_limit,
+            offset=(safe_page - 1) * safe_limit,
+            q=q,
+            date_from_ts=from_ts,
+            date_to_ts=to_ts,
+        )
     rows = await db.list_download_subscriptions(current_owner, include_deleted=True)
     lookup = {int(row["id"]): row for row in rows}
     for item in items:
@@ -223,11 +259,13 @@ async def get_tasks(
         item["subscription_title"] = str(subscription.get("title") or "")
         item["subscription_folder"] = str(options.get("folder") or subscription.get("title") or "")
         item["file_name"] = Path(item["file_path"]).name
+        group_ts = float(item.get("group_published_at") or item.get("published_at") or 0)
+        item["published_time"] = db.format_published_time(group_ts)
         if item["status"] == "downloading" and int(item["id"]) in scheduler.live_progress:
             progress = scheduler.live_progress[int(item["id"])]
             item["downloaded_bytes"] = int(progress["downloaded_bytes"])
             item["speed_bps"] = float(progress.get("speed_bps", 0.0))
-    return {"status": "success", "items": items, "total": total}
+    return {"status": "success", "items": items, "total": total, "focus_page": focus_page}
 
 
 @router.post("/tasks/{task_id}/retry")

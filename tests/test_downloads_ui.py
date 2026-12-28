@@ -167,6 +167,8 @@ for (const file of ['static/ui-components.js', 'static/help-hint.js', 'static/co
   assert.equal(state.downloadsView, 'records');
   assert.equal(state.downloadPage, 1);
   assert.equal(state.downloadItems[0].error, '网络中断');
+  await state.selectDownloadView('records');
+  assert.deepEqual(requestedPages, [1]);
   await state.loadDownloadTasks(3);
   assert.equal(state.downloadPage, 3);
   assert.deepEqual(requestedPages, [1, 3]);
@@ -216,6 +218,81 @@ assert.equal(state.historyLabel({history: 'recent'}), '最近 100 条');
 assert.equal(state.subscriptionName({source: '@movies', title: 'Movies', folder: ' Films '}), ' Films ');
 assert.equal(state.taskName({id: 1, subscription_id: 7, source: 'other'}), ' Films ');
 assert.equal(state.taskName({id: 2, subscription_id: 8, source: 'other'}), 'other');
+''')
+
+    def test_pagination_jump_search_and_focus_highlight(self):
+        self.run_with_api(r'''
+(async () => {
+  const requested = [], errors = [];
+  Object.assign(context.window.TgcsApi, {
+    getJson: async url => {
+      requested.push(url);
+      const q = new URLSearchParams(url.split('?')[1]);
+      if (q.get('limit') === '1') {
+        return {status: 'success', items: q.get('q') === 'missing' ? [] : [{id: 32}], total: q.get('q') === 'missing' ? 0 : 1};
+      }
+      if (q.get('focus_id') && q.get('focus_id') !== '0') {
+        return {status: 'success', focus_page: 2, items: [{id: 32, published_time: '2026-12-10 08:00:00'}], total: 35};
+      }
+      return {status: 'success', items: [{id: 1, published_time: '2026-12-01 09:00:00'}], total: 65};
+    },
+    ensureSuccess: v => v
+  });
+  vm.runInContext(require('./tests/frontend_assets.cjs').read('static/app-methods.js'), context);
+  const state = {...root.data(), ...context.window.TgcsAppMethods, noticeTimer: null, showToast(msg) {errors.push(msg);}, handleApiError(e, fb) {errors.push('ERR:' + (e && e.stack || e));}, $nextTick: fn => fn()};
+  for (const [name, getter] of Object.entries(root.components.DownloadsPanel.computed)) Object.defineProperty(state, name, {get: () => getter.call(state)});
+
+  // 页码跳转：正常、越界、非整数
+  await state.loadDownloadTasks(1);
+  state.downloadJumpPage = '2';
+  await state.jumpDownloadPage();
+  assert.equal(state.downloadPage, 2);
+  state.downloadJumpPage = '99';
+  await state.jumpDownloadPage();
+  assert.equal(state.downloadPage, 2);
+  assert.ok(errors.at(-1).includes('1 到 3'));
+  state.downloadJumpPage = 'abc';
+  await state.jumpDownloadPage();
+  assert.equal(state.downloadPage, 2);
+
+  // 搜索条件生效并重置到第 1 页
+  state.downloadSearchDraft = '#标签';
+  state.downloadDateFromDraft = '2026-12-01';
+  state.downloadDateToDraft = '2026-12-31';
+  await state.applyDownloadSearch();
+  assert.equal(state.downloadPage, 1);
+  assert.ok(requested.at(-1).includes('q=%23%E6%A0%87%E7%AD%BE'));
+  assert.ok(requested.at(-1).includes('date_from=2026-12-01'));
+
+  // 定位并高亮
+  state.downloadSearchDraft = '#newdraft';
+  await state.focusDownloadRecord();
+  assert.equal(state.downloadPage, 2, 'focus failed: page=' + state.downloadPage + ' errors=' + JSON.stringify(errors));
+  assert.ok(requested.at(-1).includes('focus_id=32') && requested.at(-1).includes('q=%23newdraft'), 'focus request must include filters: ' + requested.at(-1));
+  assert.equal(state.downloadHighlightId, 32);
+
+  // 无匹配结果提示
+  state.downloadSearchDraft = 'missing';
+  await state.focusDownloadRecord();
+  assert.equal(errors.at(-1), '没有匹配的记录');
+
+  // 重置
+  await state.resetDownloadSearch();
+  assert.equal(state.downloadQuery, '');
+  assert.equal(state.downloadHighlightId, null);
+
+  assert.equal(root.components.DownloadsPanel.data().views.find(v => v[0] === 'records')[1], '已完成');
+  const tpl = root.components.DownloadsPanel.template;
+  assert.ok(tpl.includes('published_time'));
+  assert.ok(tpl.includes('download-highlight-row'));
+  assert.ok(tpl.includes('jump-page'));
+
+  // props / emits 声明必须齐全，确保真实 Vue 组件能双向绑定筛选框与高亮
+  const requiredProps = ['jumpPage', 'searchDraft', 'dateFromDraft', 'dateToDraft', 'highlightId', 'downloadPage'];
+  for (const p of requiredProps) assert.ok(root.components.DownloadsPanel.props.includes(p), 'missing prop: ' + p);
+  const requiredEmits = ['update:jump-page', 'update:search-draft', 'update:date-from-draft', 'update:date-to-draft', 'apply-search', 'reset-search', 'jump-page', 'focus-record'];
+  for (const e of requiredEmits) assert.ok(root.components.DownloadsPanel.emits.includes(e), 'missing emit: ' + e);
+})().catch(error => {console.error(error); process.exitCode = 1;});
 ''')
 
 

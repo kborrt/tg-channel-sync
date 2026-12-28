@@ -14,9 +14,9 @@
     </script>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
-    <script src="/static/locales/en.js?v=11"></script>
+    <script src="/static/locales/en.js?v=12"></script>
     <script src="/static/i18n.js?v=1"></script>
-    <link rel="stylesheet" href="/static/app.css?v=20">
+    <link rel="stylesheet" href="/static/app.css?v=21">
 </head>
 <body class="text-gray-800 font-sans">
 <div id="app" class="app-shell">
@@ -102,7 +102,7 @@
                     <channel-mapping :mappings="mappings" :save-mapping="addMapping" :update-mapping="updateMapping" @use="useMapping" @del="deleteMapping" @log-error="showAppError"></channel-mapping>
                 </section>
                 <section id="workspace-downloads" class="workspace-pane" v-show="isSinglePage || workspaceSection === 'downloads'" :aria-label="$t('本地下载')">
-                    <downloads-panel :downloads="downloads" :form="downloadForm" :editing="editingDownload" :adding="addingDownload" :saving="downloadSaving" :view="downloadsView" :items="downloadItems" :total="downloadTotal" :loading="downloadLoading" :settings="downloadsSettings" :download-page="downloadPage" @add="toggleDownloadAdd" @save="saveDownload" @cancel="cancelDownloadEdit" @edit="editDownload" @pause="pauseDownload" @resume="resumeDownload" @delete="deleteDownload" @retry="retryDownload" @redownload="redownloadDownload" @select-view="selectDownloadView" @save-settings="saveDownloadSettings" @settings-dirty="downloadsSettingsDirty = true"></downloads-panel>
+                    <downloads-panel :downloads="downloads" :form="downloadForm" :editing="editingDownload" :adding="addingDownload" :saving="downloadSaving" :view="downloadsView" :items="downloadItems" :total="downloadTotal" :loading="downloadLoading" :settings="downloadsSettings" :download-page="downloadPage" :jump-page="downloadJumpPage" :search-draft="downloadSearchDraft" :date-from-draft="downloadDateFromDraft" :date-to-draft="downloadDateToDraft" :highlight-id="downloadHighlightId" @add="toggleDownloadAdd" @save="saveDownload" @cancel="cancelDownloadEdit" @edit="editDownload" @pause="pauseDownload" @resume="resumeDownload" @delete="deleteDownload" @retry="retryDownload" @redownload="redownloadDownload" @select-view="selectDownloadView" @save-settings="saveDownloadSettings" @settings-dirty="downloadsSettingsDirty = true" @apply-search="applyDownloadSearch" @reset-search="resetDownloadSearch" @jump-page="jumpDownloadPage" @focus-record="focusDownloadRecord" @update:jump-page="downloadJumpPage = $event" @update:search-draft="downloadSearchDraft = $event" @update:date-from-draft="downloadDateFromDraft = $event" @update:date-to-draft="downloadDateToDraft = $event"></downloads-panel>
                 </section>
                 <section id="workspace-logs" class="workspace-pane" v-show="isSinglePage || workspaceSection === 'logs'" :aria-label="$t('运行日志')">
                     <log-viewer :sys-logs="sysLogs" :msg-logs="msgLogs" @clear-sys-logs="clearSystemLogs" @clear-msg-logs="clearMessageLogs" @export-sys-logs="exportSystemLogs" @export-msg-logs="exportMessageLogs"></log-viewer>
@@ -130,7 +130,7 @@
 <script src="/static/methods/mappings-filters.js?v=3"></script>
 <script src="/static/methods/sync.js?v=4"></script>
 <script src="/static/methods/auth.js?v=1"></script>
-<script src="/static/methods/downloads.js?v=3"></script>
+<script src="/static/methods/downloads.js?v=4"></script>
 <script src="/static/app-methods.js?v=15"></script>
 <script src="/static/components/overview.js?v=5"></script>
 <script src="/static/components/mappings.js?v=4"></script>
@@ -138,8 +138,8 @@
 <script src="/static/components/history.js?v=6"></script>
 <script src="/static/components/logs.js?v=1"></script>
 <script src="/static/components/filters.js?v=4"></script>
-    <script src="/static/components/downloads.js?v=4"></script>
+    <script src="/static/components/downloads.js?v=5"></script>
 <script src="/static/components/settings.js?v=3"></script>
-<script src="/static/app.js?v=18"></script>
+<script src="/static/app.js?v=19"></script>
 </body>
 </html>
