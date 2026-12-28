@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from typing import Any
 from pathlib import Path
 
@@ -15,7 +16,7 @@ SUBSCRIPTION_COLUMNS = (
 TASK_COLUMNS = (
     "id, subscription_id, owner_user_id, chat_id, message_id, media_index, media_type, "
     "file_unique_id, file_name, file_path, caption_text, size_bytes, downloaded_bytes, "
-    "publish_hash, priority, status, attempts, retry_at, error, updated_at"
+    "publish_hash, priority, status, attempts, retry_at, error, updated_at, published_at, layout_version"
 )
 SUBSCRIPTION_KEYS = (
     "id", "owner_user_id", "chat_id", "title", "username", "options", "enabled", "deleted",
@@ -24,9 +25,43 @@ SUBSCRIPTION_KEYS = (
 TASK_KEYS = (
     "id", "subscription_id", "owner_user_id", "chat_id", "message_id", "media_index", "media_type",
     "file_unique_id", "file_name", "file_path", "caption_text", "size_bytes", "downloaded_bytes",
-    "publish_hash", "priority", "status", "attempts", "retry_at", "error", "updated_at",
+    "publish_hash", "priority", "status", "attempts", "retry_at", "error", "updated_at", "published_at", "layout_version",
 )
 CURSOR_COLUMNS = ("history_cursor", "history_done", "live_cursor")
+
+
+async def resolve_message_directory(connection, task: dict[str, Any]) -> str:
+    from sync_worker.downloads.files import ensure_download_dir, sanitize_name, _safe_target, MAX_NAME_BYTES
+
+    identity = (int(task["owner_user_id"]), int(task["chat_id"]), int(task["message_id"]))
+    row = await (await connection.execute(
+        "SELECT directory FROM download_message_dirs WHERE owner_user_id=? AND chat_id=? AND message_id=?", identity,
+    )).fetchone()
+    root = ensure_download_dir()
+    if row:
+        _safe_target(root, row[0])
+        return row[0]
+    parent = Path(task["file_path"]).parent.as_posix()
+    base = sanitize_name(task.get("message_folder", ""), f"消息_{identity[2]}")
+    suffix = ""
+    while True:
+        prefix = base
+        while len((prefix + suffix).encode("utf-8")) > MAX_NAME_BYTES:
+            prefix = prefix[:-1]
+        directory = f"{parent}/{prefix}{suffix}"
+        target = _safe_target(root, directory)
+        occupied = await (await connection.execute(
+            "SELECT 1 FROM download_message_dirs WHERE directory=?", (directory,),
+        )).fetchone()
+        if not occupied and not target.exists():
+            try:
+                target.mkdir(parents=True, exist_ok=False)
+            except FileExistsError:
+                suffix = f"_{identity[2]}" if not suffix else f"_{identity[2]}_{uuid.uuid4().hex[:8]}"
+                continue
+            await connection.execute("INSERT INTO download_message_dirs VALUES (?,?,?,?)", (*identity, directory))
+            return directory
+        suffix = f"_{identity[2]}" if not suffix else f"_{identity[2]}_{uuid.uuid4().hex[:8]}"
 
 
 def _row_to_subscription(row) -> dict[str, Any]:
@@ -174,7 +209,16 @@ async def save_download_scan(
             tuple(values),
         )
         for task in tasks:
+            existing = await (await connection.execute(
+                "SELECT id FROM download_tasks WHERE owner_user_id=? AND chat_id=? AND message_id=? AND media_index=?",
+                (int(task["owner_user_id"]), int(task["chat_id"]), int(task["message_id"]), int(task.get("media_index", 0))),
+            )).fetchone()
+            if existing:
+                continue
             assigned_path = str(task["file_path"])
+            if "message_folder" in task:
+                directory = await resolve_message_directory(connection, task)
+                assigned_path = f"{directory}/{Path(assigned_path).name}"
             if task.get("status", "pending") == "pending":
                 original_path = Path(assigned_path)
                 sequence = 0
@@ -188,14 +232,20 @@ async def save_download_scan(
                         (int(task["owner_user_id"]), candidate),
                     )).fetchone()
                     if not conflict:
+                        if "message_folder" in task:
+                            from sync_worker.downloads.files import ensure_download_dir, _safe_target
+                            target = _safe_target(ensure_download_dir(), candidate)
+                            if target.exists():
+                                sequence += 1
+                                continue
                         assigned_path = candidate
                         break
                     sequence += 1
             await connection.execute(
                 "INSERT OR IGNORE INTO download_tasks "
                 "(subscription_id, owner_user_id, chat_id, message_id, media_index, media_type, "
-                "file_unique_id, file_name, file_path, caption_text, size_bytes, priority, status, error) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "file_unique_id, file_name, file_path, caption_text, size_bytes, priority, status, error, published_at, layout_version) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
                 (
                     int(subscription_id), int(task["owner_user_id"]), int(task["chat_id"]),
                     int(task["message_id"]), int(task.get("media_index", 0)), str(task["media_type"]),
@@ -203,21 +253,31 @@ async def save_download_scan(
                     str(task.get("caption_text") or ""), int(task.get("size_bytes") or 0),
                     1 if task.get("live") else 0, str(task.get("status") or "pending"),
                     str(task.get("error") or ""),
+                    float(task.get("published_at") or time.time()),
                 ),
             )
 
     await _run_in_db(action, commit=True)
 
 
-async def claim_download_task(owner_user_id: int) -> dict[str, Any] | None:
+async def claim_download_task(owner_user_id: int, *, require_prepared: bool = False) -> dict[str, Any] | None:
     async def action(connection):
+        if require_prepared:
+            unprepared = await (await connection.execute(
+                "SELECT 1 FROM download_tasks WHERE owner_user_id=? AND layout_version=0 "
+                "UNION ALL SELECT 1 FROM download_subscriptions WHERE owner_user_id=? AND enabled=1 "
+                "AND deleted=0 AND history_done=0 AND json_extract(options,'$.mode') IN ('history','both') LIMIT 1",
+                (owner_user_id, owner_user_id),
+            )).fetchone()
+            if unprepared:
+                return None
         cursor = await connection.execute(
             "SELECT task.id FROM download_tasks AS task "
             "JOIN download_subscriptions AS subscription ON subscription.id = task.subscription_id "
             "WHERE task.owner_user_id = ? AND task.status = 'pending' "
             "AND subscription.enabled = 1 AND subscription.deleted = 0 "
             "AND (task.retry_at = 0 OR task.retry_at <= ?) "
-            "ORDER BY task.priority DESC, task.id LIMIT 1",
+            "ORDER BY task.published_at, task.chat_id, task.message_id, task.media_index, task.id LIMIT 1",
             (int(owner_user_id), time.time()),
         )
         row = await cursor.fetchone()
@@ -268,7 +328,7 @@ async def list_download_tasks(
     rows = await _fetchall(
         f"SELECT {TASK_COLUMNS} FROM download_tasks "
         f"WHERE owner_user_id = ?{status_clause}{subscription_clause} "
-        "ORDER BY priority DESC, id DESC LIMIT ? OFFSET ?",
+        "ORDER BY published_at, chat_id, message_id, media_index, id LIMIT ? OFFSET ?",
         tuple(parameters + [max(1, int(limit)), max(0, int(offset))]),
     )
     count_row = await _fetchone(
@@ -408,7 +468,7 @@ async def get_download_stats(owner_user_id: int) -> dict[str, Any]:
     totals = {status: (int(count), int(size)) for status, count, size in rows}
     active_rows = await _fetchall(
         f"SELECT {TASK_COLUMNS} FROM download_tasks "
-        "WHERE owner_user_id = ? AND status = 'downloading' ORDER BY id",
+        "WHERE owner_user_id = ? AND status = 'downloading' ORDER BY published_at, chat_id, message_id, media_index, id",
         (int(owner_user_id),),
     )
     return {

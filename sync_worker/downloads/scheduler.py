@@ -19,6 +19,7 @@ active_workers: dict[asyncio.Task, int] = {}
 shutdown_event = asyncio.Event()
 live_progress: dict[int, dict[str, float]] = {}
 _storage_warning = ""
+account_status: dict[int, str] = {}
 
 
 def _ready_client():
@@ -93,12 +94,25 @@ def _with_ids(subscription: dict[str, Any], task: dict[str, Any], *, live: bool)
 async def run_scanner() -> None:
     while not shutdown_event.is_set():
         interval = 10
+        client = None
+        current_owner = 0
+        indexing_progress = False
         try:
             settings = await db.get_download_settings()
             interval = max(5, int(settings["poll_seconds"]))
             client = _ready_client()
             current_owner = owner_id()
             if client is not None and current_owner > 0:
+                from sync_worker.downloads.migration import migrate_owner, needs_migration
+                if await needs_migration(current_owner):
+                    account_status[current_owner] = "正在迁移下载目录"
+                    try:
+                        await migrate_owner(client, current_owner)
+                    except Exception as exc:
+                        account_status[current_owner] = f"下载目录迁移失败: {exc}"
+                        await asyncio.sleep(interval)
+                        continue
+                account_status.pop(current_owner, None)
                 subscriptions = await db.list_download_subscriptions(current_owner)
                 for subscription in subscriptions:
                     if shutdown_event.is_set() or _ready_client() is not client or owner_id() != current_owner:
@@ -107,13 +121,27 @@ async def run_scanner() -> None:
                         continue
                     try:
                         await _scan_subscription(client, subscription)
+                        if not subscription["history_done"]:
+                            indexing_progress = True
                     except Exception as exc:
                         await db.set_download_subscription_error(subscription["id"], str(exc))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             await db.add_sys_log("ERROR", f"本地下载扫描异常: {exc}")
-        await asyncio.sleep(interval)
+        if indexing_progress and await history_index_pending(current_owner):
+            await asyncio.sleep(0.1)
+        else:
+            await asyncio.sleep(interval)
+
+
+async def history_index_pending(owner: int) -> bool:
+    rows = await db.list_download_subscriptions(owner)
+    return any(
+        row["enabled"] and not row["history_done"]
+        and row["options"].get("mode") in {"history", "both"}
+        for row in rows
+    )
 
 
 def _on_worker_done(worker: asyncio.Task) -> None:
@@ -158,9 +186,13 @@ async def run_scheduler() -> None:
             _storage_warning = ""
 
             _prune_finished_workers()
+            from sync_worker.downloads.migration import needs_migration
+            if await needs_migration(current_owner) or await history_index_pending(current_owner):
+                await asyncio.sleep(1)
+                continue
             concurrency = int(settings["concurrency"])
             while len(active_workers) < concurrency and not shutdown_event.is_set():
-                task = await db.claim_download_task(current_owner)
+                task = await db.claim_download_task(current_owner, require_prepared=True)
                 if task is None or owner_id() != current_owner:
                     if task is not None:
                         await db.requeue_download_task(task["id"], task["attempts"], "账号已切换")

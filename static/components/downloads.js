@@ -13,6 +13,7 @@
       activeTasks(){ return this.downloads.active || []; },
       stats(){ return this.downloads.stats || {}; },
       warning(){ return this.downloads.warning || ''; },
+      preparationStatus(){ return this.downloads.preparation_status || (this.downloads.indexing ? '正在建立历史索引，完成后按消息时间顺序下载。' : ''); },
       totalPages(){ return Math.max(1, Math.ceil((this.total || 0) / 30)); },
       page(){ return Number(this.downloadPage || 1); }
     },
@@ -38,6 +39,7 @@
       <div class="panel-heading"><div class="heading-with-help"><h2 class="panel-title">{{ $t('本地下载') }}</h2></div><div class="workspace-heading-actions"><span class="field-badge field-badge-muted">{{ $t('{count} 个订阅', {count: subscriptions.length}) }}</span><button type="button" class="mapping-add-toggle" :class="adding || editing ? 'btn-secondary' : 'btn-primary'" :disabled="saving" :aria-expanded="adding" aria-controls="download-add-form" @click="$emit('add')">{{ $t(adding ? '取消添加' : '添加来源') }}</button></div></div>
       <p v-if="!authorizationReady" class="inline-warning">{{ $t('本地下载需要先在设置中填写 API ID、API Hash，并登录 Telegram 个人账号。') }}<button type="button" class="text-action" @click="$emit('open-settings')">{{ $t('前往设置登录') }}</button></p>
       <p v-else-if="warning" class="inline-warning">{{ $tm(warning) }}</p>
+      <p v-if="preparationStatus" class="inline-warning">{{ $tm(preparationStatus) }}</p>
       <fieldset v-show="adding || editing" id="download-add-form" class="mapping-form" :disabled="saving" :aria-busy="saving">
         <div class="form-row"><chat-endpoint label="来源" v-model:kind="form.source_type" v-model="form.source" :disabled="!!editing"></chat-endpoint><field-group label="保存目录" hint="留空使用来源名称"><input v-model="form.folder" type="text" maxlength="100" class="input-box"></field-group></div>
         <div class="form-row"><field-group label="下载模式"><select v-model="form.mode" class="input-box"><option v-for="[value,label] in modes" :key="value" :value="value">{{ $t(label) }}</option></select></field-group><field-group label="历史范围"><select v-model="form.history" class="input-box"><option v-for="[value,label] in historyModes" :key="value" :value="value">{{ $t(label) }}</option></select></field-group></div>

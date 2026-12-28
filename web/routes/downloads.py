@@ -114,6 +114,8 @@ async def get_downloads():
         },
         "settings": settings,
         "warning": download_warning or ("" if current_owner > 0 else "请先登录 Telegram 个人账号"),
+        "indexing": await scheduler.history_index_pending(current_owner),
+        "preparation_status": scheduler.account_status.get(current_owner, ""),
     }
 
 

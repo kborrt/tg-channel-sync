@@ -183,6 +183,14 @@ def _message_body(message: Any) -> str:
     return str(getattr(value, "text", value) or "").strip()
 
 
+def message_folder(message: Any, message_id: int) -> str:
+    body = _message_body(message)
+    tags = list(dict.fromkeys(re.findall(r"(?<!\w)#[\w]+", body)))
+    description = re.sub(r"(?<!\w)#[\w]+", "", body)
+    first_line = next((line.strip() for line in description.splitlines() if line.strip()), "")
+    return sanitize_name(" ".join([*tags, first_line]), f"消息_{message_id}")
+
+
 def _caption_text(subscription: dict[str, Any], message: Any, message_id: int) -> str:
     if not subscription.get("save_caption", True):
         return ""
@@ -247,6 +255,8 @@ def _make_tasks(subscription: dict[str, Any], message: Any) -> list[dict[str, An
             file_name = f"{file_name}.{extension}"
         size_bytes = int(getattr(media, "file_size", 0) or 0)
         tasks.append({
+            "published_at": published_at.timestamp(),
+            "message_folder": message_folder(message, message_id),
             "message_id": message_id,
             "media_index": media_index,
             "media_type": media_type,

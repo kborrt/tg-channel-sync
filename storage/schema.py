@@ -227,6 +227,18 @@ async def _ensure_download_tables(conn: aiosqlite.Connection) -> None:
             UNIQUE(owner_user_id, chat_id, message_id, media_index)
         )
     """)
+    columns = {row[1] for row in await (await conn.execute("PRAGMA table_info(download_tasks)")).fetchall()}
+    for name, definition in (("published_at", "REAL NOT NULL DEFAULT 0"), ("layout_version", "INTEGER NOT NULL DEFAULT 0")):
+        if name not in columns:
+            await conn.execute(f"ALTER TABLE download_tasks ADD COLUMN {name} {definition}")
+    await conn.execute("CREATE TABLE IF NOT EXISTS download_message_dirs ("
+                       "owner_user_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, "
+                       "directory TEXT NOT NULL UNIQUE, PRIMARY KEY(owner_user_id,chat_id,message_id))")
+    await conn.execute("CREATE TABLE IF NOT EXISTS download_migrations ("
+                       "task_id INTEGER PRIMARY KEY, old_path TEXT NOT NULL, new_path TEXT NOT NULL, "
+                       "published_at REAL NOT NULL, note TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'pending')")
+    await conn.execute("CREATE INDEX IF NOT EXISTS download_time_order ON download_tasks "
+                       "(owner_user_id,status,published_at,chat_id,message_id,media_index,id)")
     await conn.execute("CREATE INDEX IF NOT EXISTS download_queue ON download_tasks "
                        "(owner_user_id, status, priority DESC, id)")
     await conn.execute("CREATE INDEX IF NOT EXISTS download_by_subscription ON download_tasks "

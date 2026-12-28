@@ -529,6 +529,8 @@ window.TgcsLocales.messagePatterns = [
 ];
 window.TgcsLocales.en = Object.assign(window.TgcsLocales.en, {
   "本地下载": "Local downloads",
+  "正在建立历史索引，完成后按消息时间顺序下载。": "Indexing history. Downloads start in message-time order when indexing finishes.",
+  "正在迁移下载目录": "Migrating download folders",
   "填写 Bot Token 或 Telegram 账号 API 凭据；仅使用本地下载时可不填 Bot Token。": "Enter a Bot Token or Telegram account API credentials; the Bot Token is optional when using only local downloads.",
   "使用转发、自动同步或机器人上传时必填": "Required for forwarding, automatic sync, or bot uploads",
   "API 复制、下载重传和本地下载都需要登录个人账号。": "API copying, download re-upload, and local downloads require a signed-in personal account.",
