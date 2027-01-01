@@ -1,5 +1,6 @@
 """辅助账号会话生命周期；完成身份验证与收藏夹绑定后才发布客户端。"""
 import time
+import asyncio
 from pyrogram import Client as PyrogramClient
 from pyrogram import raw
 from pyrogram.errors import SessionPasswordNeeded
@@ -64,7 +65,12 @@ def init_user_client():
             self.writer = sock.writer
         TCP._connect = _patched_connect
 
-    return Client(str(pyrogram_user_session_base()), api_id=telegram["api_id"], api_hash=telegram["api_hash"], ipv6=False)
+    client = Client(
+        str(pyrogram_user_session_base()), api_id=telegram["api_id"], api_hash=telegram["api_hash"],
+        ipv6=False, max_concurrent_transmissions=8,
+    )
+    client.save_file_semaphore = asyncio.Semaphore(1)
+    return client
 
 
 async def _dispose_client(client):
