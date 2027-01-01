@@ -17,9 +17,14 @@ import app_paths
 CHUNK_SIZE = 1024 * 1024
 CHECKPOINT_INTERVAL_SECONDS = 5.0
 CHECKPOINT_BYTES = 32 * CHUNK_SIZE
+STREAM_IDLE_TIMEOUT = 120
 MAX_NAME_BYTES = 180
 INVALID_NAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
 BOOLEAN_TRUE = {"1", "true", "yes", "on"}
+
+
+class DownloadStreamError(OSError):
+    pass
 
 
 def sanitize_name(value: str, fallback: str) -> str:
@@ -211,38 +216,45 @@ async def download_file(
     progress(downloaded)
     relative_text = target.relative_to(root).as_posix()
 
+    stream = client.stream_media(message, offset=downloaded // CHUNK_SIZE).__aiter__()
     try:
         with part_path.open("r+b") as file_object:
             file_object.seek(downloaded)
-            async for chunk in client.stream_media(message, offset=downloaded // CHUNK_SIZE):
-                if not chunk:
-                    raise EOFError("媒体流返回空数据块")
-                if downloaded + len(chunk) > expected_size:
-                    raise OSError(errno.EIO, "媒体流大小超过任务记录")
-                file_object.write(chunk)
-                downloaded += len(chunk)
-                bytes_since_checkpoint += len(chunk)
-                progress(downloaded)
-
-                now = time.monotonic()
-                if (
-                    bytes_since_checkpoint >= CHECKPOINT_BYTES
-                    or now - last_checkpoint_time >= CHECKPOINT_INTERVAL_SECONDS
-                ):
-                    file_object.flush()
-                    _assert_free_space(root, min_free_bytes)
-                    await _notify(checkpoint, downloaded, relative_text, "")
-                    last_checkpoint_time = now
-                    bytes_since_checkpoint = 0
-            file_object.flush()
-            await asyncio.to_thread(os.fsync, file_object.fileno())
-    except BaseException:
-        flushed_offset = (downloaded // CHUNK_SIZE) * CHUNK_SIZE
-        await _notify(checkpoint, flushed_offset, relative_text, "")
-        raise
-
-    if downloaded != expected_size:
-        raise OSError(errno.EIO, f"媒体下载数据不完整: {downloaded}/{expected_size}")
+            try:
+                while downloaded < expected_size:
+                    try:
+                        chunk = await asyncio.wait_for(anext(stream), STREAM_IDLE_TIMEOUT)
+                    except StopAsyncIteration:
+                        raise DownloadStreamError(f"媒体下载数据不完整: {downloaded}/{expected_size}") from None
+                    except asyncio.TimeoutError as exc:
+                        raise DownloadStreamError(f"媒体流 {STREAM_IDLE_TIMEOUT} 秒无进度") from exc
+                    if not chunk:
+                        raise DownloadStreamError("媒体流返回空数据块")
+                    if downloaded + len(chunk) > expected_size:
+                        raise ValueError("媒体流大小超过任务记录")
+                    file_object.write(chunk)
+                    downloaded += len(chunk)
+                    bytes_since_checkpoint += len(chunk)
+                    progress(downloaded)
+                    now = time.monotonic()
+                    if bytes_since_checkpoint >= CHECKPOINT_BYTES or now - last_checkpoint_time >= CHECKPOINT_INTERVAL_SECONDS:
+                        file_object.flush()
+                        await asyncio.to_thread(os.fsync, file_object.fileno())
+                        _assert_free_space(root, min_free_bytes)
+                        await _notify(checkpoint, (downloaded // CHUNK_SIZE) * CHUNK_SIZE, relative_text, "")
+                        last_checkpoint_time = now
+                        bytes_since_checkpoint = 0
+                file_object.flush()
+                await asyncio.to_thread(os.fsync, file_object.fileno())
+            except BaseException:
+                file_object.flush()
+                await asyncio.to_thread(os.fsync, file_object.fileno())
+                await _notify(checkpoint, (downloaded // CHUNK_SIZE) * CHUNK_SIZE, relative_text, "")
+                raise
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close:
+            await close()
 
     final_hash = await asyncio.to_thread(_file_hash, part_path)
     await _notify(checkpoint, downloaded, relative_text, final_hash)

@@ -621,13 +621,13 @@ async def mark_download_task_failed(task_id: int, attempts: int, error: str) -> 
 
 
 async def requeue_download_task(
-    task_id: int, attempts: int, error: str = "", *, retry_at: float = 0
+    task_id: int, attempts: int, error: str = "", *, retry_at: float = 0, refund_attempt: bool = False
 ) -> bool:
     return await _update_running_task(
         task_id,
         attempts,
-        "status = 'pending', error = ?, retry_at = ?, updated_at = CURRENT_TIMESTAMP",
-        (str(error or "")[:2000], float(retry_at)),
+        "status = 'pending', error = ?, retry_at = ?, attempts = MAX(0, attempts - ?), updated_at = CURRENT_TIMESTAMP",
+        (str(error or "")[:2000], float(retry_at), int(refund_attempt)),
     )
 
 

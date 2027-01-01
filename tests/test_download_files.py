@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import tempfile
 import unittest
@@ -51,6 +52,47 @@ class DownloadFileTests(unittest.IsolatedAsyncioTestCase):
             file_unique_id="media-uid",
             file_size=len(data),
         ))
+
+    async def test_stalled_stream_saves_aligned_checkpoint_and_resumes(self):
+        data = b"A" * CHUNK + b"B" * CHUNK + b"end"
+        checkpoints = []
+        closed = []
+
+        class StalledClient:
+            async def stream_media(self, message, offset=0):
+                try:
+                    yield data[:CHUNK]
+                    await asyncio.sleep(10)
+                finally:
+                    closed.append(True)
+
+        with patch.object(files, "STREAM_IDLE_TIMEOUT", 0.02):
+            with self.assertRaises(files.DownloadStreamError):
+                await files.download_file(
+                    StalledClient(), self.message(data), self.task(data),
+                    checkpoint=lambda size, path, digest: checkpoints.append(size),
+                    progress=lambda size: None,
+                )
+        self.assertEqual(checkpoints[-1], CHUNK)
+        self.assertTrue(closed)
+        client = FakeClient(data)
+        result = await files.download_file(
+            client, self.message(data), self.task(data, downloaded_bytes=checkpoints[-1]),
+            checkpoint=AsyncMock(), progress=lambda size: None,
+        )
+        self.assertEqual(client.offsets, [1])
+        self.assertEqual((self.temp / result).read_bytes(), data)
+
+    async def test_early_eof_saves_checkpoint(self):
+        data = b"A" * CHUNK + b"B" * CHUNK
+        checkpoints = []
+        with self.assertRaises(files.DownloadStreamError):
+            await files.download_file(
+                FakeClient(data[:CHUNK]), self.message(data), self.task(data),
+                checkpoint=lambda size, path, digest: checkpoints.append(size),
+                progress=lambda size: None,
+            )
+        self.assertEqual(checkpoints[-1], CHUNK)
 
     async def test_downloads_media_and_writes_caption(self):
         data = b"first" + b"second" * 300

@@ -295,9 +295,13 @@ async def _process_task(task: dict[str, Any], settings: dict[str, Any]) -> None:
     except (FloodWait, FloodPremiumWait) as exc:
         seconds = max(1, int(getattr(exc, "value", 0) or 0))
         await db.requeue_download_task(
-            task_id, attempts, f"Telegram 限速，等待 {seconds} 秒后继续", retry_at=time.time() + seconds + 1
+            task_id, attempts, f"Telegram 限速，等待 {seconds} 秒后继续",
+            retry_at=time.time() + seconds + 1, refund_attempt=True,
         )
         await db.add_msg_log("DOWNLOAD_FLOOD_WAIT", f"消息ID:{task['message_id']} | Telegram 限速 {seconds} 秒")
+    except ValueError as exc:
+        await db.mark_download_task_failed(task_id, attempts, str(exc))
+        await db.add_msg_log("DOWNLOAD_FAILED", f"消息ID:{task['message_id']} | {exc}")
     except Exception as exc:
         retries = int(settings.get("retries", DEFAULT_RETRIES))
         if attempts > retries:
@@ -305,7 +309,9 @@ async def _process_task(task: dict[str, Any], settings: dict[str, Any]) -> None:
             await db.add_msg_log("DOWNLOAD_FAILED", f"消息ID:{task['message_id']} | {exc}")
         else:
             delay = min(300, 2 ** attempts)
-            await db.requeue_download_task(task_id, attempts, str(exc), retry_at=time.time() + delay)
+            await db.requeue_download_task(
+                task_id, attempts, f"{exc}，{delay} 秒后重试", retry_at=time.time() + delay
+            )
 
 
 async def get_owned_subscription(subscription_id: int, owner_user_id: int) -> dict[str, Any] | None:
