@@ -423,6 +423,7 @@ window.TgcsLocales.en = {
   "账号 API Hash": "Account API hash",
   "网络代理": "Network proxy",
   "代理地址": "Proxy host",
+  "代理类型": "Proxy type",
   "代理端口": "Proxy port",
   "代理用户名（选填）": "Proxy username (optional)",
   "代理密码（选填）": "Proxy password (optional)",
@@ -559,6 +560,7 @@ window.TgcsLocales.messagePatterns = [
 ];
 window.TgcsLocales.en = Object.assign(window.TgcsLocales.en, {
   "本地下载": "Local downloads",
+  "总下载速度": "Total download speed",
   "正在建立历史索引，完成后按消息时间顺序下载。": "Indexing history. Downloads start in message-time order when indexing finishes.",
   "正在迁移下载目录": "Migrating download folders",
   "填写 Bot Token 或 Telegram 账号 API 凭据；仅使用本地下载时可不填 Bot Token。": "Enter a Bot Token or Telegram account API credentials; the Bot Token is optional when using only local downloads.",

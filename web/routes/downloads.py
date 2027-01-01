@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -100,7 +101,10 @@ async def get_downloads():
     for item in download_stats["active"]:
         progress = scheduler.live_progress.get(int(item["id"]), {})
         item["downloaded_bytes"] = int(progress.get("downloaded_bytes", item["downloaded_bytes"]))
-        item["speed_bps"] = float(progress.get("speed_bps", 0.0))
+        item["speed_bps"] = (
+            float(progress.get("speed_bps", 0.0))
+            if time.monotonic() - float(progress.get("updated_at", 0)) < 5 else 0.0
+        )
         item["file_name"] = Path(item["file_path"]).name
 
     download_warning = ""

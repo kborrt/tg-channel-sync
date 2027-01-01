@@ -18,6 +18,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "proxy": {
         "enabled": False,
+        "type": "socks5",
         "host": "127.0.0.1",
         "port": 7897,
         "username": "",
@@ -131,6 +132,9 @@ def _normalize_config(config: dict[str, Any]) -> dict[str, Any]:
     telegram["extra_bot_tokens"] = _normalize_token_list(telegram.get("extra_bot_tokens", []))
 
     proxy["enabled"] = _normalize_bool(proxy.get("enabled", False))
+    proxy["type"] = _normalize_str(proxy.get("type", "socks5")).lower()
+    if proxy["type"] not in {"socks5", "http"}:
+        proxy["type"] = "socks5"
     proxy["host"] = _normalize_str(proxy.get("host", ""))
     proxy["port"] = _normalize_int(proxy.get("port", 7897), 7897)
     proxy["username"] = _normalize_str(proxy.get("username", ""))

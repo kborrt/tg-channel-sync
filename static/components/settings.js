@@ -203,6 +203,12 @@ const SettingsPanel = {
                 @update:checked="config.proxy.enabled = $event"
               ></toggle-field>
               <div class="settings-grid settings-grid-md-2" :class="{ 'settings-inactive': !config.proxy.enabled }">
+                <field-group label="代理类型">
+                  <select v-model="config.proxy.type" class="input-box">
+                    <option value="socks5">SOCKS5</option>
+                    <option value="http">HTTP</option>
+                  </select>
+                </field-group>
                 <field-group label="代理地址">
                   <input v-model="config.proxy.host" type="text" class="input-box">
                 </field-group>

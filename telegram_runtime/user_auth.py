@@ -14,6 +14,7 @@ from telegram_runtime import state
 from telegram_runtime.config import (
     _telegram_config,
     _proxy_config,
+    build_proxy_url,
     has_user_api_credentials,
 )
 
@@ -54,12 +55,9 @@ def init_user_client():
 
     TCP.TIMEOUT = 60
     if proxy.get("enabled") and proxy.get("host"):
+        proxy_url = build_proxy_url()
         async def _patched_connect(self, destination):
             from python_socks.async_.asyncio.v2 import Proxy
-            if proxy.get("username") and proxy.get("password"):
-                proxy_url = f"socks5://{proxy['username']}:{proxy['password']}@{proxy['host']}:{proxy['port']}"
-            else:
-                proxy_url = f"socks5://{proxy['host']}:{proxy['port']}"
             sock = await Proxy.from_url(proxy_url).connect(dest_host=destination[0], dest_port=destination[1])
             self.reader = sock.reader
             self.writer = sock.writer

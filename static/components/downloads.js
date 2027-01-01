@@ -11,6 +11,7 @@
       authorizationReady(){ return this.downloads.authorized; },
       subscriptions(){ return this.downloads.subscriptions || []; },
       activeTasks(){ return this.downloads.active || []; },
+      totalDownloadSpeed(){ return this.activeTasks.reduce((total, item) => total + Math.max(0, Number(item.speed_bps) || 0), 0); },
       stats(){ return this.downloads.stats || {}; },
       warning(){ return this.downloads.warning || ''; },
       preparationStatus(){ return this.downloads.preparation_status || (this.downloads.indexing ? '正在建立历史索引，完成后按消息时间顺序下载。' : ''); },
@@ -51,6 +52,7 @@
         <div class="rule-form-actions"><button type="button" class="btn-primary" :disabled="saving" @click="$emit('save')">{{ $t(saving ? '保存中…' : (editing ? '保存修改' : '添加订阅')) }}</button><button type="button" class="btn-secondary" :disabled="saving" @click="$emit('cancel')">{{ $t('取消') }}</button></div>
       </fieldset>
       <div class="download-stats-grid" role="group" :aria-label="$t('下载统计')">
+        <div class="status-card status-tone-info"><div class="status-label">{{ $t('总下载速度') }}</div><div class="status-value">{{ formatBytes(totalDownloadSpeed) }}/s</div></div>
         <div class="status-card status-tone-info"><div class="status-label">{{ $t('下载中') }}</div><div class="status-value">{{ stats.downloading || 0 }}</div></div>
         <div class="status-card status-tone-warning"><div class="status-label">{{ $t('等待中') }}</div><div class="status-value">{{ stats.pending || 0 }}</div></div>
         <div class="status-card status-tone-positive"><div class="status-label">{{ $t('已完成') }}</div><div class="status-value">{{ stats.done || 0 }}</div></div>

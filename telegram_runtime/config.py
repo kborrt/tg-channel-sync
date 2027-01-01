@@ -1,5 +1,6 @@
 """Telegram 凭据和代理配置的读取与地址构造。"""
 from app_config import get_config
+from urllib.parse import quote
 
 
 def _telegram_config():
@@ -14,9 +15,17 @@ def build_proxy_url():
     proxy = _proxy_config()
     if not proxy.get("enabled") or not proxy.get("host"):
         return None
+    scheme = proxy.get("type", "socks5")
+    if scheme not in {"socks5", "http"}:
+        scheme = "socks5"
+    host = str(proxy["host"]).strip()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     if proxy.get("username") and proxy.get("password"):
-        return f"socks5://{proxy['username']}:{proxy['password']}@{proxy['host']}:{proxy['port']}"
-    return f"socks5://{proxy['host']}:{proxy['port']}"
+        username = quote(str(proxy["username"]), safe="")
+        password = quote(str(proxy["password"]), safe="")
+        return f"{scheme}://{username}:{password}@{host}:{proxy['port']}"
+    return f"{scheme}://{host}:{proxy['port']}"
 
 
 def has_bot_token():
